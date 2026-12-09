@@ -114,7 +114,7 @@ jobs:
       - name: Set up kache
         uses: kunobi-ninja/kache-action@v1
         with:
-          version: v0.28.1
+          version: v2.5.1
           save-cache: ${{ github.ref == 'refs/heads/main' }}
 
       # GoReleaser's ignore_tags globs only cover the nearest-tag lookup: a
