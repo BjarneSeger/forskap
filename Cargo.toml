@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["forskap-api","forskapd","forskap-cli"]
+members = ["forskap-api", "forskapd", "forskap-cli"]
 
 [workspace.package]
 edition = "2024"
@@ -11,14 +11,23 @@ license = "GPL-3.0-only"
 # Shared error / serde / async core
 # `rt-multi-thread` is what the daemon's `#[tokio::main]` runs on. On Linux
 # zbus enables it as well; on macOS nothing else does.
-tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "signal", "time", "sync"] }
+tokio = { version = "1", features = [
+    "macros",
+    "rt",
+    "rt-multi-thread",
+    "signal",
+    "time",
+    "sync",
+] }
 async-trait = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_derive = "1.0"
 serde_json = "1"
 # The fields serde would drop: an argument the daemon doesn't know is refused.
 serde_ignored = "0.1"
-serde-saphyr = { version = "3", default-features = false, features = ["serialize"] }
+serde-saphyr = { version = "3", default-features = false, features = [
+    "serialize",
+] }
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -40,7 +49,10 @@ http = "1"
 # No code names this: it only switches `gzip` on for the client the `gitlab`
 # crate builds, so it has to stay on the reqwest line that crate uses.
 reqwest = { version = "0.13.1", default-features = false, features = ["gzip"] }
-chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+chrono = { version = "0.4", default-features = false, features = [
+    "std",
+    "clock",
+] }
 
 # Local storage
 notify = "9"
@@ -66,4 +78,7 @@ confique = { version = "0.5", default-features = false, features = ["toml"] }
 clap_complete = { version = "=4.6.12", features = ["unstable-dynamic"] }
 
 # Desktop integration (GNOME Shell search provider / KRunner plugin)
-zbus = { version = "6", default-features = false, features = ["service", "tokio"] }
+zbus = { version = "6", default-features = false, features = [
+    "service",
+    "tokio",
+] }
