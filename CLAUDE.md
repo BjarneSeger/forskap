@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-A cached GitLab CLI with time-tracking helpers: a caching daemon (`forskapd`) that talks to GitLab and serves a varlink IPC socket, and a thin CLI (`forskap`, crate `forskap-cli`) that talks only to the daemon. Cargo workspace, Rust edition 2024, requires Rust 1.85+.
+A cached GitLab CLI with time-tracking helpers: a caching daemon (`forskapd`) that talks to GitLab and serves a varlink IPC socket, and a thin CLI (`forskap`, crate `forskap-cli`) that talks only to the daemon. Cargo workspace, Rust edition 2024, requires Rust 1.95+.
 
 ## Commands
 

@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow};
 use forskap_api::{ErrorKind, IssuableKind, SearchOptions, VarlinkClientInterface};
 use tokio::signal::unix::{SignalKind, signal};
-use zbus::zvariant::{OwnedValue, Value};
+use zbus::{OwnedVariant, Variant};
 
 use crate::cli::SearchProviderCommand;
 use crate::cmd::search::wire_filter;
@@ -74,10 +74,10 @@ pub(super) fn trigger_word(cfg: &config::Config) -> Option<String> {
 
 async fn serve() -> Result<()> {
     let provider = Provider::new()?;
-    let conn = zbus::connection::Builder::session()?
-        .name(BUS_NAME)?
-        .serve_at(GNOME_PATH, gnome::SearchProvider2(provider.clone()))?
-        .serve_at(KRUNNER_PATH, krunner::Runner(provider.clone()))?
+    let conn = zbus::connection::Builder::session()
+        .name(BUS_NAME)
+        .serve_at(GNOME_PATH, gnome::SearchProvider2(provider.clone()))
+        .serve_at(KRUNNER_PATH, krunner::Runner(provider.clone()))
         .build()
         .await
         .context("registering on the session bus")?;
@@ -310,6 +310,6 @@ fn failed(e: anyhow::Error) -> zbus::fdo::Error {
 }
 
 /// Box a plain value for an `a{sv}` dictionary.
-fn ov<'a>(v: impl Into<Value<'a>>) -> OwnedValue {
-    OwnedValue::try_from(v.into()).expect("only file descriptors fail to own")
+fn ov<'a>(v: impl Into<Variant<'a>>) -> OwnedVariant {
+    OwnedVariant::try_from(v.into()).expect("only file descriptors fail to own")
 }

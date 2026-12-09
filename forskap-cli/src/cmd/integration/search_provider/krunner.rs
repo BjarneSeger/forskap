@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use serde::Serialize;
-use zbus::zvariant::{OwnedValue, Type};
+use zbus::{OwnedVariant, Type};
 
 use super::{Provider, failed, ov};
 
@@ -20,7 +20,7 @@ pub(super) struct Match {
     /// `QueryMatch::CategoryRelevance`: 100 = Highest, 70 = High.
     category_relevance: i32,
     relevance: f64,
-    properties: HashMap<String, OwnedValue>,
+    properties: HashMap<String, OwnedVariant>,
 }
 
 pub(super) struct Runner(pub Provider);
@@ -33,7 +33,7 @@ impl Runner {
 
     /// Read once by KRunner at startup. With a trigger word set, KRunner
     /// stops calling us for any other input.
-    fn config(&self) -> HashMap<String, OwnedValue> {
+    fn config(&self) -> HashMap<String, OwnedVariant> {
         let mut cfg = HashMap::new();
         cfg.insert("MinLetterCount".to_string(), ov(2i32));
         if let Some(word) = self.0.trigger_word() {

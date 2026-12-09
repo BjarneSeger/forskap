@@ -176,7 +176,7 @@ varlinkctl call unix:$XDG_RUNTIME_DIR/forskapd.socket org.thehoster.forskapd.Get
 
 ### Requirements
 
-- Rust 1.85+
+- Rust 1.95+
 - A GitLab personal access token with at least `read_api` + `write_api` scopes
   (plus `self_rotate` to have it rotated before it expires)
 

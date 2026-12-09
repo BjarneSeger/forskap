@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use zbus::zvariant::OwnedValue;
+use zbus::OwnedVariant;
 
 use super::{Provider, failed, ov};
 
@@ -41,7 +41,7 @@ impl SearchProvider2 {
     async fn get_result_metas(
         &self,
         identifiers: Vec<String>,
-    ) -> zbus::fdo::Result<Vec<HashMap<String, OwnedValue>>> {
+    ) -> zbus::fdo::Result<Vec<HashMap<String, OwnedVariant>>> {
         self.0.touch();
         Ok(identifiers
             .iter()
