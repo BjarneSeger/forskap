@@ -7,6 +7,8 @@ described on the [releases page](https://github.com/BjarneSeger/forskap/releases
 
 ## Unreleased
 
+## 1.2.1 - 2026-12.09
+
 ### Fixed
 
 - Bumped dependencies, including various security fixes.
