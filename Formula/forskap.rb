@@ -28,18 +28,18 @@ class Forskap < Formula
 
   stable do
     on_macos do
-      url "https://github.com/BjarneSeger/forskap/releases/download/v1.2.0/forskap_1.2.0_darwin_arm64.tar.gz"
-      sha256 "b28fa85ed17849ad89453b7f56c3de483b42d087462574ecf3565cba091438dd"
+      url "https://github.com/BjarneSeger/forskap/releases/download/v1.2.2/forskap_1.2.2_darwin_arm64.tar.gz"
+      sha256 "69c4a6c83d9be47b3c2ca3483927e6387e223bef7fe54579f1e755037141fc0b"
       depends_on ForskapAppleSiliconRequirement
     end
     on_linux do
       on_arm do
-        url "https://github.com/BjarneSeger/forskap/releases/download/v1.2.0/forskap_1.2.0_linux_arm64.tar.gz"
-        sha256 "d451c9f985f24a2212b44c901904efd181bbfd7bd70c84051112461ab148beb5"
+        url "https://github.com/BjarneSeger/forskap/releases/download/v1.2.2/forskap_1.2.2_linux_arm64.tar.gz"
+        sha256 "195713ed11861ee317e142b78f477517fd85942194f3d65dddad17f62238b86a"
       end
       on_intel do
-        url "https://github.com/BjarneSeger/forskap/releases/download/v1.2.0/forskap_1.2.0_linux_amd64.tar.gz"
-        sha256 "8443d31b0223178f9b1aacabff212beff1a8cbc2dd62dd809c7855529f8cb3fa"
+        url "https://github.com/BjarneSeger/forskap/releases/download/v1.2.2/forskap_1.2.2_linux_amd64.tar.gz"
+        sha256 "48590356a47c1da4e4c0035e407b5815cca5f5c0766a689e6ecf5db2e202abb0"
       end
     end
   end
