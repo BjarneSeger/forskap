@@ -110,6 +110,38 @@ fn imports(m: &Manifest) -> Result<()> {
     Ok(())
 }
 
+pub fn identity_fields(m: &Manifest) -> Result<Vec<&str>> {
+    let visible = |name: &str| {
+        m.credentials
+            .iter()
+            .any(|c| c.name == name && !c.stored && !c.secret)
+    };
+    let mut fields: Vec<_> = m.identity.iter().map(String::as_str).collect();
+    if fields.is_empty() && m.authenticate.is_empty() {
+        fields.extend(
+            m.credentials
+                .iter()
+                .filter(|c| !c.secret && !c.stored)
+                .map(|c| c.name.as_str()),
+        );
+        if fields.len() > 1 {
+            return Err(Error::InvalidManifest(
+                "declare identity for multiple nonsecret login fields".into(),
+            ));
+        }
+    }
+    fields.sort_unstable();
+    if (!m.authenticate.is_empty() && !fields.is_empty())
+        || fields.windows(2).any(|w| w[0] == w[1])
+        || fields.iter().any(|name| !visible(name))
+    {
+        return Err(Error::InvalidManifest(
+            "identity requires distinct nonsecret direct login fields".into(),
+        ));
+    }
+    Ok(fields)
+}
+
 pub fn manifest(m: &Manifest) -> Result<()> {
     if m.protocol != super::PROTOCOL {
         return Err(Error::InvalidManifest("unsupported plugin protocol".into()));
@@ -126,6 +158,7 @@ pub fn manifest(m: &Manifest) -> Result<()> {
         return Err(Error::InvalidManifest("plugin needs commands".into()));
     }
     names(m.credentials.iter().map(|c| &c.name))?;
+    identity_fields(m)?;
     imports(m)?;
     if m.authenticate.is_empty() {
         if m.credentials.iter().any(|c| c.stored) {
@@ -316,6 +349,15 @@ pub fn manifest(m: &Manifest) -> Result<()> {
 fn command(cmd: &Command, resources: &BTreeMap<&str, &Resource>) -> Result<()> {
     let args = cmd.validate_argument_schema()?;
     for a in &cmd.arguments {
+        if a.kind() == ArgumentKind::Flag
+            && a.default
+                .as_deref()
+                .is_some_and(|d| !matches!(d, "true" | "false"))
+        {
+            return Err(Error::InvalidManifest(
+                "flag defaults must be true or false".into(),
+            ));
+        }
         if !a.completion.is_empty() {
             let (r, f) = a
                 .completion

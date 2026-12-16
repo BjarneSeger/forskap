@@ -99,6 +99,13 @@ func (a *app) inspect(ctx context.Context, c *client.Client, cmd *sdk.Command) (
 	return info, nil
 }
 
+func sameOrigins(a, b []string) bool {
+	left, right := slices.Clone(a), slices.Clone(b)
+	slices.Sort(left)
+	slices.Sort(right)
+	return slices.Equal(left, right)
+}
+
 func (a *app) destination(ctx context.Context, info linkInfo) error {
 	var full struct {
 		Descriptor sdk.Manifest `json:"descriptor"`
@@ -107,7 +114,7 @@ func (a *app) destination(ctx context.Context, info linkInfo) error {
 	if err := admin(ctx, "DescribePlugin", map[string]string{"plugin": a.m.Name}, &full); err != nil {
 		return err
 	}
-	if full.Revision != info.Revision || full.Descriptor.Name != a.m.Name || schema(full.Descriptor) != schema(a.m) || !slices.Equal(info.Network, a.m.Origins) {
+	if full.Revision != info.Revision || full.Descriptor.Name != a.m.Name || schema(full.Descriptor) != schema(a.m) || !sameOrigins(info.Network, a.m.Origins) {
 		return errors.New("installed plugin credentials, origins or grants differ from the standalone CLI")
 	}
 	return nil

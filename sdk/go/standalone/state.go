@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -18,10 +19,9 @@ import (
 
 // Only nonsecret references live outside the keyring.
 type state struct {
-	LoginID  string `json:"login_id"`
-	Binding  string `json:"binding,omitempty"`
-	Schema   string `json:"schema"`
-	Previous string `json:"previous,omitempty"`
+	LoginID string `json:"login_id"`
+	Binding string `json:"binding,omitempty"`
+	Schema  string `json:"schema"`
 }
 
 type login struct {
@@ -80,7 +80,13 @@ func schema(m sdk.Manifest) string {
 		_ = e.Encode(c.Login)
 	}
 	_ = e.Encode(m.Authenticate)
-	_ = e.Encode(append([]string{}, m.Origins...))
+	origins := append([]string{}, m.Origins...)
+	slices.Sort(origins)
+	_ = e.Encode(origins)
+	if len(m.Identity) > 0 {
+		fields, _ := m.IdentityFields()
+		_ = e.Encode(fields)
+	}
 	for _, f := range m.Credentials {
 		f.Help = ""
 		_ = e.Encode(f)

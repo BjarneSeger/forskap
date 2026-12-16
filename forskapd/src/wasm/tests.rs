@@ -284,7 +284,7 @@ async fn invalid_invocations_and_replies_are_rejected() {
     assert!(plugin.module.get().is_none());
     let error = plugin.call("query", "", input, None).await.unwrap_err();
     assert_eq!(error.code(), Code::execution_failed);
-    assert_eq!(error.to_string(), "provider: failure");
+    assert_eq!(error.to_string(), "plugin handler failed");
 }
 
 #[tokio::test]
@@ -383,7 +383,7 @@ async fn guest_message_cannot_report_a_host_denial() {
         .call("query", "", serde_json::json!({}), None)
         .await
         .unwrap_err();
-    assert!(matches!(error, Error::Provider(_)));
+    assert!(matches!(error, Error::Provider));
     assert_eq!(error.code(), Code::execution_failed);
 }
 

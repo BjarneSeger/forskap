@@ -355,7 +355,7 @@ impl Plugin {
                 Err(Error::LimitExceeded("plugin error exceeds 4 KiB"))
             }
             Reply::Error(message) if message.trim().is_empty() => Err(Error::EmptyGuestMessage),
-            Reply::Error(message) => Err(Error::Provider(message)),
+            Reply::Error(_) => Err(Error::Provider),
         }
     }
 

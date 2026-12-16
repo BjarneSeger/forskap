@@ -65,6 +65,8 @@ struct Installation {
     link: Option<link::Link>,
     #[serde(default)]
     login_revision: String,
+    #[serde(default)]
+    private_login: bool,
     removed: bool,
     #[serde(default)]
     distribution: distribution::State,
@@ -125,22 +127,32 @@ impl Source {
                 "expected exactly the declared credential fields".into(),
             ));
         }
-        let mut account = None;
         for field in fields {
-            let value = credentials[&field.name]
+            if credentials[&field.name]
                 .as_str()
-                .filter(|v| !v.trim().is_empty())
-                .ok_or_else(|| {
-                    Error::InvalidArguments(format!("missing credential {}", field.name))
-                })?;
-            if !field.secret && account.is_none() {
-                account = Some(value.to_owned());
+                .is_none_or(|v| v.trim().is_empty())
+            {
+                return Err(Error::InvalidArguments(format!(
+                    "missing credential {}",
+                    field.name
+                )));
             }
         }
-        // Opaque token-only logins cannot identify the account across changes.
-        match account {
-            Some(value) => Ok(value),
-            None => Ok(wasm::digest(&serde_json::to_vec(credentials)?)),
+        let value = |name: &str| credentials[name].as_str().unwrap_or_default();
+        match forskap_plugin::identity_fields(&self.manifest)?.as_slice() {
+            [] => Ok(wasm::digest(&serde_json::to_vec(credentials)?)),
+            [name] => Ok(value(name).to_owned()),
+            names => Ok(names
+                .iter()
+                .map(|name| {
+                    let v = value(name)
+                        .replace('%', "%25")
+                        .replace(',', "%2C")
+                        .replace('=', "%3D");
+                    format!("{name}={v}")
+                })
+                .collect::<Vec<_>>()
+                .join(",")),
         }
     }
 }
@@ -300,15 +312,6 @@ impl Registry {
             "complete" => return self.complete(name, &options),
             "search" => return self.search(&options),
             "preview" | "install" => return self.install(action, name, options).await,
-            "removal_info" => {
-                let source = self.get(name)?;
-                let saved = &source.installation;
-                return Ok(json!({
-                    "configured": self.will_reinstall(name)?,
-                    "shared": saved.link.is_some() && saved.account.is_some(),
-                    "guard": saved.guard(&self.overrides(name).permissions)?,
-                }));
-            }
             "update" | "rollback" => return self.distribution(action, name, options).await,
             _ => {}
         }
@@ -322,9 +325,27 @@ impl Registry {
         if action == "link_info" {
             return saved.link_info(&s.manifest, &permissions);
         }
-        let guarded = action == "unlink"
-            || (matches!(action, "login" | "logout" | "remove") && options.get("guard").is_some());
-        if guarded && options["guard"] != saved.guard(&permissions)? {
+        if matches!(action, "removal_info" | "remove") {
+            let actions = self.queue_status(name)?.items;
+            let guard = wasm::digest(&serde_json::to_vec(&(
+                saved.guard(&permissions)?,
+                &actions,
+            ))?);
+            if action == "removal_info" {
+                return Ok(json!({
+                    "configured": self.will_reinstall(name)?,
+                    "shared": saved.link.is_some() && saved.account.is_some(),
+                    "private_login": saved.private_login,
+                    "guard": guard, "actions": actions,
+                }));
+            }
+            if options["guard"] != guard {
+                return Err(Error::StaleDescriptor);
+            }
+        }
+        if matches!(action, "login" | "logout" | "unlink")
+            && options["guard"] != saved.guard(&permissions)?
+        {
             return Err(Error::StaleDescriptor);
         }
         if matches!(action, "login" | "logout" | "link" | "unlink") {
@@ -349,15 +370,23 @@ impl Registry {
                     return Err(Error::StaleDescriptor);
                 }
                 saved.account = Some(self.login(&session, &options["credentials"]).await?);
+                saved.private_login |= saved.link.is_none();
             }
             "logout" => {
                 self.logout(&s).await?;
+                saved.private_login &= saved.link.is_some();
                 saved.account = None;
             }
             "remove" => {
                 self.manage_queue(action, name, &options)?;
-                if options["credentials"] == true && saved.account.is_some() {
-                    self.logout(&s).await?;
+                if options["credentials"] == true {
+                    if saved.link.is_some() && saved.account.is_some() {
+                        self.logout(&s).await?;
+                    }
+                    if saved.private_login || (saved.link.is_none() && saved.account.is_some()) {
+                        auth::delete(&self.keychain, &saved.id).await?;
+                    }
+                    saved.private_login = false;
                     saved.account = None;
                 }
                 saved.detach();

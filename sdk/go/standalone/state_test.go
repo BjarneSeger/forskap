@@ -1,6 +1,7 @@
 package standalone
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"strings"
@@ -107,5 +108,43 @@ func TestLogoutDuringPreparation(t *testing.T) {
 	_, err = a.invoke(t.Context(), invocation{Standalone: true, Command: a.m.Commands[0]})
 	if err == nil || !strings.Contains(err.Error(), "login changed") {
 		t.Fatalf("unexpected result: %v", err)
+	}
+}
+
+func TestIdentityVectors(t *testing.T) {
+	m := sdk.Manifest{Credentials: []sdk.Credential{{Name: "user"}, {Name: "password", Secret: true}, {Name: "tenant"}}}
+	for _, fields := range [][]string{nil, {"tenant", "tenant"}, {"password"}, {"unknown"}} {
+		m.Identity = fields
+		if _, err := sdk.New(m).Describe(); err == nil {
+			t.Fatalf("accepted %v", fields)
+		}
+	}
+	m.Identity = []string{"tenant", "user"}
+	raw, err := os.ReadFile("../testdata/identities.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct{ Tenant, User, ID string }
+	if err = json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cases {
+		got := account(m, map[string]string{"tenant": c.Tenant, "user": c.User, "password": "secret"})
+		if got != c.ID {
+			t.Fatalf("got %q, want %q", got, c.ID)
+		}
+	}
+}
+
+func TestLinkRequiresSameDaemonBindingAndKey(t *testing.T) {
+	s := state{Binding: "a", LoginID: "one"}
+	info := linkInfo{Binding: "a", LoginID: "one", Guard: "pin"}
+	if !matchesLink(s, info) {
+		t.Fatal("expected current link")
+	}
+	for _, other := range []linkInfo{{}, {Binding: "b", LoginID: "one", Guard: "pin"}, {Binding: "a", LoginID: "two", Guard: "pin"}} {
+		if matchesLink(s, other) {
+			t.Fatal("accepted different daemon or key")
+		}
 	}
 }

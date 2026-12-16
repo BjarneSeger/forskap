@@ -202,8 +202,9 @@ Secret-only login falls back to a fingerprint of the credentials, so token
 rotation can change the account. A verifier supplies the canonical account
 ID instead of declaring identity fields.
 
-Both hosts must derive the same composite ID from an unambiguous encoding
-of field names and values, independent of declaration order. Test that
+Both hosts sort composite identity fields by name and join `name=value` pairs
+with commas. Escape `%`, `,` and `=` in values as `%25`, `%2C` and `%3D`.
+One field retains its raw value. Test that
 two users of one tenant cannot share cached rows or pending writes, that
 changing tenants isolates the same username, and that password rotation
 preserves identity. Keep a readable account label for prompts.
@@ -256,7 +257,7 @@ within 0.x, requires explicit review in either direction. Reject changes to
 the credential contract or [state compatibility markers](distribution.md#state-compatibility)
 within the same release line. Compare field names, secret and storage flags,
 identity fields and authentication mode. Ignore help text and field order
-unless it changes the current direct login identity. Authors must change
+when comparing direct login identities. Authors must change
 the login marker for incompatible verifier changes. Review expanded network
 grants independently.
 

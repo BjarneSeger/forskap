@@ -4,6 +4,7 @@ package forskap
 import (
 	"errors"
 	"maps"
+	"slices"
 	"strings"
 )
 
@@ -17,6 +18,7 @@ type Manifest struct {
 	About         string             `json:"about"`
 	Origins       []string           `json:"origins,omitempty"`
 	Credentials   []Credential       `json:"credentials,omitempty"`
+	Identity      []string           `json:"identity,omitempty"`
 	Imports       []CredentialImport `json:"imports,omitempty"`
 	Authenticate  string             `json:"authenticate,omitempty"`
 	Resources     []Resource         `json:"resources,omitempty"`
@@ -32,6 +34,33 @@ type Compatibility struct {
 	Cache uint32 `json:"cache,omitempty"`
 	Queue uint32 `json:"queue,omitempty"`
 	Login uint32 `json:"login,omitempty"`
+}
+
+// IdentityFields returns the canonical field order for a direct login.
+func (m Manifest) IdentityFields() ([]string, error) {
+	visible := map[string]bool{}
+	for _, field := range m.Credentials {
+		if !field.Secret && !field.Stored {
+			visible[field.Name] = true
+		}
+	}
+	fields := slices.Clone(m.Identity)
+	if len(fields) == 0 && m.Authenticate == "" {
+		if len(visible) > 1 {
+			return nil, errors.New("declare identity for multiple nonsecret login fields")
+		}
+		for name := range visible {
+			fields = append(fields, name)
+		}
+	}
+	for _, name := range fields {
+		if m.Authenticate != "" || !visible[name] {
+			return nil, errors.New("identity requires distinct nonsecret direct login fields")
+		}
+		delete(visible, name)
+	}
+	slices.Sort(fields)
+	return fields, nil
 }
 
 type Credential struct {

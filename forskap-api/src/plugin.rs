@@ -62,6 +62,8 @@ pub struct Manifest {
     pub origins: Vec<String>,
     pub credentials: Vec<Credential>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub identity: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub imports: Vec<CredentialImport>,
     pub authenticate: String,
     pub resources: Vec<Resource>,

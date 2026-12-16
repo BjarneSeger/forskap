@@ -116,6 +116,9 @@ func (r *localRuntime) call(ctx context.Context, operation, handler string, inpu
 	if operation == "execute" && err != nil {
 		return &ActionError{Failure: sdk.Ambiguous}
 	}
+	if err != nil && (operation == "authenticate" || operation == "fetch") {
+		return errors.New("plugin handler failed")
+	}
 	return err
 }
 

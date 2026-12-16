@@ -311,6 +311,7 @@ impl Registry {
                 let previous = current.as_ref().map(|s| &s.manifest);
                 return Ok(json!({
                     "descriptor": candidate.manifest, "revision": candidate.revision, "previous": previous,
+                    "retained_account": stage.saved.as_ref().filter(|s| s.removed).and_then(|s| s.account.as_ref()),
                     "source": stage.source, "warnings": stage.warnings, "approval": approval, "upgrade": upgrade,
                 }));
             }
@@ -362,6 +363,7 @@ impl Registry {
                 account: None,
                 link: None,
                 login_revision: String::new(),
+                private_login: false,
                 removed: false,
                 distribution: State::default(),
             },

@@ -29,10 +29,19 @@ func fieldsMatch(m sdk.Manifest, values map[string]string, stored bool) bool {
 }
 
 func account(m sdk.Manifest, credentials map[string]string) string {
-	for _, c := range m.Credentials {
-		if !c.Secret && !c.Stored {
-			return credentials[c.Name]
+	fields, err := m.IdentityFields()
+	if err != nil {
+		return ""
+	}
+	if len(fields) == 1 {
+		return credentials[fields[0]]
+	}
+	if len(fields) > 1 {
+		escape := strings.NewReplacer("%", "%25", ",", "%2C", "=", "%3D")
+		for i, k := range fields {
+			fields[i] = k + "=" + escape.Replace(credentials[k])
 		}
+		return strings.Join(fields, ",")
 	}
 	// Token-only accounts use the daemon's SHA-256 of compact JSON.
 	var buf bytes.Buffer

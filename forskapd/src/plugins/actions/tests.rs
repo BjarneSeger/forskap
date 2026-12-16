@@ -270,16 +270,16 @@ async fn suspended_until_the_original_account_grants_and_versions_return() -> Re
     let dir = tempfile::tempdir().unwrap();
     let r = open(dir.path())?;
     let mut m = manifest();
-    m["credentials"] = json!([{"name":"user"},{"name":"password","secret":true}]);
+    m["credentials"] = json!([{"name":"tenant"},{"name":"user"},{"name":"password","secret":true}]);
+    m["identity"] = json!(["user", "tenant"]);
     m["origins"] = json!(["https://example.invalid"]);
     let reply = json!({"result":{"result":{"ok":true}}});
     install(&r, m.clone(), reply.clone()).await?;
-    let credentials =
-        |user: &str| json!({"credentials":{"user":user,"password":"fixture-password"}});
-    r.manage("login", "meals", credentials("alice")).await?;
+    let credentials = |user: &str| json!({"credentials":{"tenant":"acme","user":user,"password":"fixture-password"}});
+    r.reviewed("login", "meals", credentials("alice")).await?;
     book(&r, true).await?;
     let entry = r.entries().next().unwrap()?;
-    assert_eq!(entry.submission.account, "alice");
+    assert_eq!(entry.submission.account, "tenant=acme,user=alice");
     assert_eq!(entry.prepared.payload["number"], "1");
     assert!(!serde_json::to_string(&entry)?.contains("fixture-password"));
     async fn suspended(r: &Registry) -> Result<()> {
@@ -288,11 +288,11 @@ async fn suspended_until_the_original_account_grants_and_versions_return() -> Re
         assert_eq!(one(r)?.attempts, 0);
         Ok(())
     }
-    r.manage("logout", "meals", json!({})).await?;
+    r.reviewed("logout", "meals", json!({})).await?;
     suspended(&r).await?;
-    r.manage("login", "meals", credentials("bob")).await?;
+    r.reviewed("login", "meals", credentials("bob")).await?;
     suspended(&r).await?;
-    r.manage("login", "meals", credentials("alice")).await?;
+    r.reviewed("login", "meals", credentials("alice")).await?;
     r.manage("disable", "meals", json!({})).await?;
     suspended(&r).await?;
     r.manage("enable", "meals", json!({})).await?;
@@ -339,13 +339,13 @@ async fn removal_requires_a_choice_and_discard_is_atomic_with_uninstall() -> Res
     m["credentials"] = json!([{"name":"user"}]);
     let reply = json!({"result":{"result":{"ok":true}}});
     install(&r, m.clone(), reply.clone()).await?;
-    r.manage("login", "meals", json!({"credentials":{"user":"alice"}}))
+    r.reviewed("login", "meals", json!({"credentials":{"user":"alice"}}))
         .await?;
     book(&r, true).await?;
     for options in [json!({}), json!({"queue":"invalid"})] {
-        assert!(r.manage("remove", "meals", options).await.is_err());
+        assert!(r.reviewed("remove", "meals", options).await.is_err());
     }
-    r.manage("remove", "meals", json!({"queue":"keep","purge":true}))
+    r.reviewed("remove", "meals", json!({"queue":"keep","purge":true}))
         .await?;
     r.replay_actions().await?;
     assert_eq!(one(&r)?.state, ActionState::Suspended);
@@ -356,10 +356,14 @@ async fn removal_requires_a_choice_and_discard_is_atomic_with_uninstall() -> Res
     };
     fake.lock();
     let discard = json!({"queue":"discard","credentials":true});
-    assert!(r.manage("remove", "meals", discard.clone()).await.is_err());
+    assert!(
+        r.reviewed("remove", "meals", discard.clone())
+            .await
+            .is_err()
+    );
     assert_eq!(one(&r)?.state, ActionState::Pending);
     fake.unlock();
-    r.manage("remove", "meals", discard).await?;
+    r.reviewed("remove", "meals", discard).await?;
     drop(r);
     let r = open(dir.path())?;
     assert!(queue(&r)?.is_empty());
@@ -454,7 +458,7 @@ async fn shared_action_rotates_only_the_generation_it_used() -> Result<()> {
         json!({"result":{"account":"alice","credentials":{"jwt":"first"}}}),
     )
     .await?;
-    r.manage(
+    r.reviewed(
         "login",
         "meals",
         json!({"credentials":{"password":"secret"}}),
@@ -509,7 +513,7 @@ async fn shared_action_rotates_only_the_generation_it_used() -> Result<()> {
         r.manage("link_info", "meals", json!({})).await?["binding"],
         link["binding"]
     );
-    r.manage("logout", "meals", json!({})).await?;
+    r.reviewed("logout", "meals", json!({})).await?;
     assert!(
         r.renew(&s, json!({"jwt":"late"}), generation.as_deref())
             .await
@@ -528,7 +532,7 @@ async fn linking_another_account_suspends_writes_and_invalidates_dispatch() -> R
     let mut m = manifest();
     m["credentials"] = json!([{"name":"user"}]);
     install(&r, m, json!({"result":{"result":{"ok":true}}})).await?;
-    r.manage("login", "meals", json!({"credentials":{"user":"alice"}}))
+    r.reviewed("login", "meals", json!({"credentials":{"user":"alice"}}))
         .await?;
     let info = r.manage("link_info", "meals", json!({})).await?;
     book(&r, true).await?;
@@ -551,7 +555,7 @@ async fn linking_another_account_suspends_writes_and_invalidates_dispatch() -> R
     r.replay_actions().await?;
     assert_eq!(one(&r)?.state, ActionState::Suspended);
     assert_eq!(one(&r)?.attempts, 0);
-    r.manage(
+    r.reviewed(
         "login",
         "meals",
         json!({"credentials":{"user":"alice"},"guard":linked["guard"]}),

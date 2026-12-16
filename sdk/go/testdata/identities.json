@@ -1,0 +1,6 @@
+[
+  {"tenant":"acme","user":"alice","id":"tenant=acme,user=alice"},
+  {"tenant":"acme","user":"bob","id":"tenant=acme,user=bob"},
+  {"tenant":"other","user":"alice","id":"tenant=other,user=alice"},
+  {"tenant":"A,B=%","user":"é,=x","id":"tenant=A%2CB%3D%25,user=é%2C%3Dx"}
+]

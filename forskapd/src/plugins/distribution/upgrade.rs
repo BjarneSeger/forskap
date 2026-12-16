@@ -21,11 +21,7 @@ impl Contract {
             .iter()
             .map(|c| (&c.name, c.secret, c.stored))
             .collect();
-        // The first visible input currently identifies a direct login.
-        let identity = fields
-            .iter()
-            .find(|(_, secret, stored)| m.authenticate.is_empty() && !secret && !stored)
-            .map(|c| c.0);
+        let identity = forskap_plugin::identity_fields(m)?;
         fields.sort_unstable();
         Ok(Self {
             version,

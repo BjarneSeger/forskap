@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use wasm_encoder::{CustomSection, Section};
 use wasmparser::{Parser, Payload, types::EntityType};
 
-pub use validate::manifest as validate_manifest;
+pub use validate::{identity_fields, manifest as validate_manifest};
 
 pub const MAX_ARTIFACT: usize = 48 << 20;
 pub const MAX_MESSAGE: usize = 8 << 20;

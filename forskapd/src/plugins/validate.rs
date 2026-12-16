@@ -41,6 +41,11 @@ pub fn arguments(
                     a.name
                 )));
             }
+        } else if a.kind() == ArgumentKind::Flag && (!a.required || a.default.is_some()) {
+            args.insert(
+                a.name.clone(),
+                Value::Bool(a.default.as_deref() == Some("true")),
+            );
         } else if let Some(d) = &a.default {
             args.insert(a.name.clone(), Value::String(d.clone()));
         } else if a.required {

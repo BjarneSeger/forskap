@@ -111,6 +111,12 @@ func (a *app) management(name, about string, fn operation) *cobra.Command {
 			return err
 		}
 		defer closeQuietly(f)
+		if name == "reset" {
+			if err := confirm("Start with a fresh private login? The previous login and any daemon link will remain untouched."); err != nil {
+				return err
+			}
+			return a.save(state{LoginID: idString(), Schema: schema(a.m)})
+		}
 		s, err := a.state()
 		if err != nil {
 			return err
@@ -122,6 +128,7 @@ func (a *app) management(name, about string, fn operation) *cobra.Command {
 func (a *app) integration() *cobra.Command {
 	group := &cobra.Command{Use: "integration", Short: "Manage background sync with forskapd"}
 	group.AddCommand(a.management("enable", "Link to the installed plugin", a.enable),
+		a.management("reset", "Recover with a fresh private login", nil),
 		a.management("disable", "Detach forskapd and retain the standalone login", a.disable),
 		a.management("status", "Show the current connection", a.status))
 	return group
@@ -219,9 +226,6 @@ func (a *app) enable(ctx context.Context, s state) error {
 		return err
 	}
 	if prefer == "daemon" || s.LoginID == "" {
-		if l.Account != "" {
-			s.Previous = s.LoginID
-		}
 		s.LoginID = idString()
 	}
 	// Record intent first. If the reply is lost, never silently run locally.
@@ -233,7 +237,7 @@ func (a *app) enable(ctx context.Context, s state) error {
 	if err != nil {
 		return fmt.Errorf("link incomplete, check integration status: %w", err)
 	}
-	if linked.Binding == "" || linked.Account != account {
+	if !matchesLink(s, linked) || linked.Account != account {
 		return errors.New("unexpected link response")
 	}
 	s.Binding = linked.Binding
@@ -250,16 +254,19 @@ func (a *app) disable(ctx context.Context, s state) error {
 	if err != nil && !missing(err) {
 		return err
 	}
+	if !matchesLink(s, info) {
+		return errors.New("no matching link on this daemon, select the original daemon or use integration reset for a fresh login")
+	}
 	if err = confirm("Detach forskapd and retain the standalone login?"); err != nil {
 		return err
 	}
-	if info.Binding != "" && (info.Binding == s.Binding || s.Binding == pending && s.LoginID == info.LoginID) {
-		if _, err = a.manage(ctx, "unlink", map[string]string{"guard": info.Guard}); err != nil {
-			return err
-		}
-	} else if s.Binding == pending && s.Previous != "" {
-		s.LoginID, s.Previous = s.Previous, ""
+	if _, err = a.manage(ctx, "unlink", map[string]string{"guard": info.Guard}); err != nil {
+		return err
 	}
 	s.Binding = ""
 	return a.save(s)
+}
+
+func matchesLink(s state, info linkInfo) bool {
+	return info.Guard != "" && info.Binding != "" && info.LoginID == s.LoginID && (s.Binding == pending || s.Binding == info.Binding)
 }

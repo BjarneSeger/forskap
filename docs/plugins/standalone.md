@@ -26,8 +26,9 @@ returns a result. Only the daemon can return a queue receipt.
   Direct reads and writes can use the shared entry during an outage.
 - If a link reply is lost, repeat `integration enable` to recover an approved
   binding or use `integration disable` to detach. A pending link blocks
-  execution. After removing a linked installation, explicitly detach locally
-  before using the default route again.
+  execution. Detaching requires the original binding. If the daemon is gone
+  or the credential schema changed, use `integration reset` to start with a
+  fresh private login. The old daemon and keyring entry remain untouched.
 - The private `link_info` action returns a guard that covers artifact revision,
   installation, login, binding and permissions. Public `InvokePlugin` accepts
   that guard in the existing revision field, so the daemon checks the reviewed

@@ -85,7 +85,7 @@ pub(crate) fn plugin_lines(status: &Status, now: i64) -> (Vec<String>, bool) {
             failing = true;
             line.push_str(&format!("  {error}"));
         }
-        lines.push(line);
+        lines.push(line.escape_debug().to_string());
         for job in &plugin.jobs {
             let state = match job.status {
                 JobPhase::Waiting => "waiting",
@@ -113,7 +113,7 @@ pub(crate) fn plugin_lines(status: &Status, now: i64) -> (Vec<String>, bool) {
                     failure(job.failures.into(), job.error.as_deref())
                 ));
             }
-            lines.push(line);
+            lines.push(line.escape_debug().to_string());
         }
     }
     (lines, failing)

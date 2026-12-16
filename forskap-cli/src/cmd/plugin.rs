@@ -79,6 +79,7 @@ struct Preview {
     warnings: Vec<String>,
     approval: String,
     upgrade: Option<Upgrade>,
+    retained_account: Option<String>,
 }
 
 async fn distribution(action: &str, args: PluginChange) -> Result<()> {
@@ -109,6 +110,11 @@ impl Preview {
         grants(&self.descriptor);
         let mut options =
             json!({"approve":true, "revision":self.revision, "approval":self.approval});
+        if let Some(account) = &self.retained_account
+            && !self.upgrade.as_ref().is_some_and(|u| u.login)
+        {
+            eprintln!("Reusing retained login for {}", account.escape_debug());
+        }
         if let Some(u) = &self.upgrade {
             eprintln!(
                 "Compatibility change from {}",
@@ -164,16 +170,19 @@ struct RemovalInfo {
     configured: bool,
     #[serde(default)]
     shared: bool,
-    guard: Option<String>,
+    guard: String,
+    actions: Vec<forskap_api::plugin::QueuedAction>,
+    #[serde(default)]
+    private_login: bool,
 }
 
 async fn remove(name: &str, yes: bool, mut options: RemovalOptions) -> Result<()> {
     let admin = client::connect_admin().await?;
     let status = provider::status(&admin, name).await?;
-    let actions = provider::queue(&admin, name).await?.items;
     let info: RemovalInfo =
         serde_json::from_value(manage(&admin, "removal_info", name, json!({})).await?)
             .context("invalid plugin removal information")?;
+    let actions = info.actions;
     let (lines, _) = super::sync::jobs::plugin_lines(&status, chrono::Utc::now().timestamp());
     for line in lines {
         eprintln!("{line}");
@@ -182,6 +191,9 @@ async fn remove(name: &str, yes: bool, mut options: RemovalOptions) -> Result<()
         eprintln!(
             "warning: remove {name} from the daemon configuration to prevent automatic reinstallation"
         );
+    }
+    if info.private_login {
+        eprintln!("Deleting credentials also removes the saved private login.");
     }
     if info.shared {
         eprintln!("Deleting this login also logs out the standalone CLI.");
@@ -215,9 +227,7 @@ async fn remove(name: &str, yes: bool, mut options: RemovalOptions) -> Result<()
         }
     }
     let mut request = serde_json::to_value(options)?;
-    if let Some(guard) = info.guard {
-        request["guard"] = guard.into();
-    }
+    request["guard"] = info.guard.into();
     change(&admin, "remove", name, request).await
 }
 
@@ -288,6 +298,14 @@ pub async fn login(name: String, stdin: bool, from: Option<String>) -> Result<()
     }
     let admin = client::connect_admin().await?;
     let d = provider::describe(&admin, &name).await?;
+    let target = import::destination(&admin, &name).await?;
+    ensure!(
+        !target.guard.is_empty() && target.revision == d.revision,
+        "login destination changed"
+    );
+    if !target.binding.is_empty() {
+        eprintln!("This changes the shared login for the standalone CLI and forskapd.");
+    }
     let inputs: Vec<_> = d
         .descriptor
         .credentials
@@ -322,9 +340,20 @@ pub async fn login(name: String, stdin: bool, from: Option<String>) -> Result<()
         }
         fields
     };
-    change(&admin, "login", &name, json!({"credentials": credentials})).await
+    change(
+        &admin,
+        "login",
+        &name,
+        json!({"credentials": credentials,"guard":target.guard}),
+    )
+    .await
 }
 
 pub async fn logout(name: String) -> Result<()> {
-    toggle("logout", &name).await
+    let admin = client::connect_admin().await?;
+    let target = import::destination(&admin, &name).await?;
+    if !target.binding.is_empty() {
+        confirm("Log out both the standalone CLI and forskapd?")?;
+    }
+    change(&admin, "logout", &name, json!({"guard":target.guard})).await
 }

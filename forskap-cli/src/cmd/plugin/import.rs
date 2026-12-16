@@ -12,15 +12,15 @@ use serde_json::json;
 use crate::{client, config, pick, provider};
 
 #[derive(Deserialize, PartialEq)]
-struct Destination {
+pub(super) struct Destination {
     account: String,
-    binding: String,
-    revision: String,
-    guard: String,
+    pub(super) binding: String,
+    pub(super) revision: String,
+    pub(super) guard: String,
     network: Vec<String>,
 }
 
-async fn destination(admin: &VarlinkClient, name: &str) -> Result<Destination> {
+pub(super) async fn destination(admin: &VarlinkClient, name: &str) -> Result<Destination> {
     let reply = provider::manage(admin, "link_info", name, json!({})).await?;
     Ok(serde_json::from_value(reply)?)
 }

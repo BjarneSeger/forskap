@@ -55,9 +55,9 @@ pub(crate) enum Error {
     InvalidResult,
     #[error("empty plugin error")]
     EmptyGuestMessage,
-    #[error("provider: {0}")]
-    Provider(String),
-    #[error("{0}")]
+    #[error("plugin handler failed")]
+    Provider,
+    #[error("plugin execution failed")]
     Execution(#[source] wasmtime::Error),
 
     #[error("unsupported plugin operation")]
@@ -66,7 +66,7 @@ pub(crate) enum Error {
     InvalidInput,
     #[error("plugin output still in use")]
     OutputInUse,
-    #[error("{0}")]
+    #[error("plugin HTTP request failed")]
     Client(#[from] reqwest::Error),
     #[error("{0}")]
     Join(#[from] tokio::task::JoinError),
@@ -113,9 +113,7 @@ impl Error {
             | Self::NoResult
             | Self::InvalidResult
             | Self::EmptyGuestMessage => Code::invalid_output,
-            Self::ResponseHeader(_) | Self::Provider(_) | Self::Execution(_) => {
-                Code::execution_failed
-            }
+            Self::ResponseHeader(_) | Self::Provider | Self::Execution(_) => Code::execution_failed,
             Self::UnsupportedOperation
             | Self::InvalidInput
             | Self::OutputInUse

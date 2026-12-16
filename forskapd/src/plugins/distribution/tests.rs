@@ -275,7 +275,7 @@ async fn removal_only_reinstalls_the_same_approved_artifact() -> Result<()> {
     fs::write(&f.path, module(manifest(2))).unwrap();
     f.automatic().await?;
     assert!(f.r.will_reinstall("demo")?);
-    f.r.manage("remove", "demo", json!({})).await?;
+    f.r.reviewed("remove", "demo", json!({})).await?;
     assert!(f.r.artifacts.get(previous_key("demo"))?.is_none());
     fs::write(&f.path, module(manifest(3))).unwrap();
     assert!(matches!(f.automatic().await, Err(Error::ApprovalRequired)));
@@ -433,7 +433,7 @@ async fn login_changes_override_explicit_reuse_and_require_a_breaking_release() 
     let publish = |m: &Value| fs::write(&f.path, module(m.clone())).unwrap();
     publish(&m);
     f.confirm("update").await?;
-    f.r.manage(
+    f.r.reviewed(
         "login",
         "demo",
         json!({"credentials":{"user":"alice","password":"fixture"}}),

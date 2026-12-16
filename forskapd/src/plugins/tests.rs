@@ -77,6 +77,23 @@ fn open(db: &Database, keychain: Keychain) -> Result<Arc<Registry>> {
 }
 
 impl Registry {
+    pub(super) async fn reviewed(
+        &self,
+        action: &str,
+        name: &str,
+        mut options: Value,
+    ) -> Result<Value> {
+        if options.get("guard").is_none() {
+            let review = if action == "remove" {
+                "removal_info"
+            } else {
+                "link_info"
+            };
+            options["guard"] = self.manage(review, name, json!({})).await?["guard"].clone();
+        }
+        self.manage(action, name, options).await
+    }
+
     pub(super) async fn install_fixture(&self, name: &str, mut options: Value) -> Result<Value> {
         let preview = self
             .manage("preview", "", json!({"artifact": options["artifact"]}))
@@ -101,7 +118,7 @@ fn configure(r: &Registry, options: Value) {
 }
 
 async fn login(r: &Registry, user: &str) -> Result<Value> {
-    r.manage(
+    r.reviewed(
         "login",
         "demo",
         json!({"credentials":{"userid":user,"password":"secret"}}),
@@ -270,7 +287,7 @@ async fn grants_and_keyring_identity_are_rechecked_on_every_refresh() -> Result<
         json!({"userid":"a","password":"p","extra":"x"}),
     ] {
         let options = json!({"credentials":credentials});
-        assert!(r.manage("login", "demo", options).await.is_err());
+        assert!(r.reviewed("login", "demo", options).await.is_err());
     }
     assert_eq!(fake.asked(), 0);
     login(&r, "alice").await?;
@@ -290,7 +307,7 @@ async fn grants_and_keyring_identity_are_rechecked_on_every_refresh() -> Result<
     assert_eq!(fake.asked(), 1);
     assert_eq!(list(&r, false).await?, rows);
     assert!(login(&r, "bob").await.is_err());
-    assert!(r.manage("logout", "demo", json!({})).await.is_err());
+    assert!(r.reviewed("logout", "demo", json!({})).await.is_err());
     fake.unlock();
     let source = r.get("demo")?;
     assert_eq!(source.installation.account.as_deref(), Some("alice"));
@@ -353,7 +370,7 @@ async fn restart_and_removal_preserve_only_retained_data() -> Result<()> {
     r.manage("enable", "demo", json!({})).await?;
     assert_eq!(r.get("demo")?.installation.id, id);
     assert_eq!(list(&r, false).await?, rows);
-    r.manage("remove", "demo", json!({})).await?;
+    r.reviewed("remove", "demo", json!({})).await?;
     assert!(r.artifacts.get("demo")?.is_none());
     drop(r);
 
@@ -362,7 +379,7 @@ async fn restart_and_removal_preserve_only_retained_data() -> Result<()> {
     assert_eq!(auth::load(&keychain, &id).await?["userid"], "alice");
     r.install_fixture("demo", artifact(manifest())).await?;
     assert_eq!(list(&r, false).await?, rows);
-    r.manage("remove", "demo", json!({"purge":true,"credentials":true}))
+    r.reviewed("remove", "demo", json!({"purge":true,"credentials":true}))
         .await?;
     assert!(auth::load(&keychain, &id).await.is_err());
     r.install_fixture("demo", artifact(manifest())).await?;
@@ -375,10 +392,11 @@ async fn restart_and_removal_preserve_only_retained_data() -> Result<()> {
 async fn late_fetch_cannot_commit_after_login_or_grant_revocation() -> Result<()> {
     let r = installed().await?;
     login(&r, "alice").await?;
+    let bob = json!({"guard": info(&r).await?["guard"], "credentials":{"userid":"bob","password":"secret"}});
     // Queue Bob first, then let the fetch snapshot Alice before releasing the lock.
     let admin = r.administration.lock().await;
     let (changed, late, ()) =
-        tokio::join!(biased; login(&r, "bob"), list(&r, true), async { drop(admin) });
+        tokio::join!(biased; r.manage("login", "demo", bob), list(&r, true), async { drop(admin) });
     changed?;
     rejected(late, Code::superseded);
     rejected(list(&r, false).await, Code::missing_coverage);
@@ -417,7 +435,7 @@ async fn account_and_setting_changes_isolate_reads_and_discovery() -> Result<()>
     rejected(list(&r, false).await, Code::missing_coverage);
     assert_eq!(values()?["values"], json!([]));
     assert_eq!(r.search(&json!({"query":"one"}))?["results"], json!([]));
-    r.manage("logout", "demo", json!({})).await?;
+    r.reviewed("logout", "demo", json!({})).await?;
     assert!(
         auth::load(&r.keychain, &alice.installation.id)
             .await
@@ -599,7 +617,7 @@ async fn shared_login_changes_pin_cached_reads_and_reject_stale_reviews() -> Res
         Code::stale_descriptor,
     );
     rejected(
-        r.manage("login", "demo", json!({"guard":empty["guard"]}))
+        r.reviewed("login", "demo", json!({"guard":empty["guard"]}))
             .await,
         Code::stale_descriptor,
     );
@@ -610,9 +628,9 @@ async fn shared_login_changes_pin_cached_reads_and_reject_stale_reviews() -> Res
     rejected(list(&r, false).await, Code::login_required);
     let credentials = json!({"userid":"alice","password":"fixture"});
     let options = json!({"credentials":credentials,"guard":linked["guard"]});
-    r.manage("login", "demo", options.clone()).await?;
+    r.reviewed("login", "demo", options.clone()).await?;
     rejected(
-        r.manage("login", "demo", options).await,
+        r.reviewed("login", "demo", options).await,
         Code::stale_descriptor,
     );
     let alice = info(&r).await?;
@@ -635,12 +653,12 @@ async fn shared_login_changes_pin_cached_reads_and_reject_stale_reviews() -> Res
         Code::stale_descriptor,
     );
     rejected(
-        r.manage("logout", "demo", json!({"guard":alice["guard"]}))
+        r.reviewed("logout", "demo", json!({"guard":alice["guard"]}))
             .await,
         Code::stale_descriptor,
     );
     assert_eq!(shared.read(Unlock::Never).await?.unwrap().account, "bob");
-    r.manage("logout", "demo", json!({})).await?;
+    r.reviewed("logout", "demo", json!({})).await?;
     assert!(shared.read(Unlock::Never).await?.is_none());
     assert_eq!(info(&r).await?["binding"], linked["binding"]);
     login(&r, "alice").await?;
@@ -651,7 +669,7 @@ async fn shared_login_changes_pin_cached_reads_and_reject_stale_reviews() -> Res
         r.install_fixture("demo", artifact(m)).await,
         Code::invalid_configuration,
     );
-    r.manage("remove", "demo", json!({})).await?;
+    r.reviewed("remove", "demo", json!({})).await?;
     r.install_fixture("demo", artifact(manifest())).await?;
     assert_eq!(info(&r).await?["binding"], "");
     rejected(list(&r, false).await, Code::login_required);
@@ -763,7 +781,7 @@ async fn replacement_pins_login_and_only_purges_on_success() -> Result<()> {
 #[tokio::test]
 async fn uninstall_cannot_bypass_the_credential_version_gate() -> Result<()> {
     let r = installed().await?;
-    r.manage("remove", "demo", json!({})).await?;
+    r.reviewed("remove", "demo", json!({})).await?;
     let mut m = manifest();
     m["credentials"] = json!([]);
     m["version"] = json!("1.10.0");
@@ -771,5 +789,59 @@ async fn uninstall_cannot_bypass_the_credential_version_gate() -> Result<()> {
         r.install_fixture("demo", artifact(m)).await,
         Err(Error::InvalidArtifact(_))
     ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn composite_accounts_isolate_cached_reads_and_accept_password_rotation() -> Result<()> {
+    let r = installed().await?;
+    let mut m = manifest();
+    m["version"] = json!("2.0.0");
+    m["credentials"] = json!([{"name":"tenant"},{"name":"user"},{"name":"password","secret":true}]);
+    for invalid in [
+        json!([]),
+        json!(["tenant", "tenant"]),
+        json!(["password"]),
+        json!(["unknown"]),
+    ] {
+        m["identity"] = invalid;
+        assert!(
+            r.install_fixture("demo", artifact(m.clone()))
+                .await
+                .is_err()
+        );
+    }
+    m["identity"] = json!(["user", "tenant"]);
+    r.install_fixture("demo", artifact(m)).await?;
+    let cases: Vec<Value> =
+        serde_json::from_str(include_str!("../../../sdk/go/testdata/identities.json"))?;
+    let mut rows = Value::Null;
+    for (i, c) in cases.iter().chain([&cases[0]]).enumerate() {
+        let options = json!({"credentials":{"tenant":c["tenant"],"user":c["user"],"password":format!("secret-{i}")}});
+        rejected(
+            r.manage("login", "demo", options.clone()).await,
+            Code::stale_descriptor,
+        );
+        r.reviewed("login", "demo", options).await?;
+        assert_eq!(info(&r).await?["account"], c["id"]);
+        if i == 0 {
+            rows = list(&r, true).await?;
+        } else if i == cases.len() {
+            assert_eq!(list(&r, false).await?, rows);
+        } else {
+            rejected(list(&r, false).await, Code::missing_coverage);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn false_flag_defaults_never_conflict() -> Result<()> {
+    let mut m = manifest();
+    m["commands"][1]["arguments"][2]["default"] = json!("false");
+    let m: Manifest = serde_json::from_value(m)?;
+    let mut args = json!({"id":"1","userid":"alice"});
+    validate::arguments(&m.commands[1], &mut args, &Default::default())?;
+    assert_eq!(args["all"], false);
     Ok(())
 }

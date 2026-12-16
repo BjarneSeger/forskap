@@ -36,6 +36,13 @@ Both builds disable cgo. Create a `package main`, call `forskap.New`, then
 call `p.Serve()` once from `main`. Send logs to stderr. Keep startup free
 of logins and network requests. Return errors safe to display.
 
+## Account identity
+
+For direct login, set `Manifest.Identity` to the nonsecret input fields that
+identify one account, for example `[]string{"tenant", "user"}`. This is
+required for multiple visible fields. One visible field is implicit.
+An authentication handler supplies its own canonical account ID.
+
 ## Declarations and handlers
 
 Use `p.Describe()` in native tests to check handler registration. It returns

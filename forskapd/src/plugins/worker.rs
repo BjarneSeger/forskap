@@ -318,13 +318,10 @@ impl Registry {
             .find(|c| c.path == path)
             .ok_or(Error::UnknownCommand)?;
         validate::arguments(cmd, &mut args, &options)?;
-        // Early v0 manifests inferred this check from the first non-secret field.
-        let identity = cmd.account_arg.as_deref().or_else(|| {
-            s.manifest
-                .credentials
-                .iter()
-                .find(|c| !c.secret && !c.stored)
-                .map(|c| c.name.as_str())
+        let fields = forskap_plugin::identity_fields(&s.manifest)?;
+        let identity = cmd.account_arg.as_deref().or(match fields.as_slice() {
+            [name] => Some(*name),
+            _ => None,
         });
         if let Some(identity) = identity
             && let Some(requested) = args.get(identity).and_then(Value::as_str)

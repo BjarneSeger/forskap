@@ -164,6 +164,9 @@ func (p *Plugin) Describe() (Manifest, error) {
 		return nil
 	}
 	m := p.manifest
+	if _, err := m.IdentityFields(); err != nil {
+		return Manifest{}, err
+	}
 	if err := m.ValidateImports(); err != nil {
 		return Manifest{}, err
 	}

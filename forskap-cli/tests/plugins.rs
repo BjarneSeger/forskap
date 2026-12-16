@@ -142,7 +142,13 @@ fn reply(request: &Value) -> Value {
                 }),
                 "queue" if params["plugin"] == "demo" => json!({"items":[]}),
                 "queue" => fixture_queue(),
-                "removal_info" => json!({"configured":params["plugin"] == "meals"}),
+                "link_info" => {
+                    json!({"account":"","revision":"abc","binding":"","guard":"login-pin","network":[]})
+                }
+                "removal_info" => {
+                    json!({"configured":params["plugin"] == "meals","guard":"removal-pin",
+                    "actions":if params["plugin"] == "meals" {fixture_queue()["items"].clone()} else {json!([])}})
+                }
                 "retry"
                     if params["options"]["id"] == "action-4"
                         && params["options"]["confirm"] != true =>
@@ -382,7 +388,7 @@ fn grants_login_and_retention_are_explicit() {
     let (out, calls) = run(&["auth", "login", "demo", "--credentials-stdin"]);
     assert!(!stdout(&out).contains("fixture") && out.stderr.is_empty());
     assert!(
-        !calls
+        calls
             .iter()
             .any(|c| c["parameters"]["action"] == "link_info")
     );
@@ -394,7 +400,7 @@ fn grants_login_and_retention_are_explicit() {
     assert!(out.status.success());
     assert_eq!(
         calls.last().unwrap()["parameters"]["options"],
-        json!({"purge":false,"credentials":false})
+        json!({"guard":"removal-pin","purge":false,"credentials":false})
     );
     let (out, calls) = run(&[
         "plugin",
@@ -407,7 +413,7 @@ fn grants_login_and_retention_are_explicit() {
     assert!(out.status.success());
     assert_eq!(
         calls.last().unwrap()["parameters"]["options"],
-        json!({"purge":true,"credentials":true})
+        json!({"guard":"removal-pin","purge":true,"credentials":true})
     );
     for (group, action) in [
         ("auth", "logout"),
@@ -417,8 +423,8 @@ fn grants_login_and_retention_are_explicit() {
         let (out, calls) = run(&[group, action, "demo"]);
         assert!(out.status.success());
         assert_eq!(
-            calls[0]["parameters"],
-            json!({"action":action,"plugin":"demo","options":{}})
+            calls.last().unwrap()["parameters"],
+            json!({"action":action,"plugin":"demo","options": if action=="logout" {json!({"guard":"login-pin"})} else {json!({})}})
         );
     }
 }
@@ -611,7 +617,7 @@ fn removal_discloses_reinstallation_and_requires_an_explicit_policy() {
         ));
         assert_eq!(
             calls.last().unwrap()["parameters"]["options"],
-            json!({"purge":false,"credentials":false,"queue":policy})
+            json!({"guard":"removal-pin","purge":false,"credentials":false,"queue":policy})
         );
     }
 }
@@ -622,7 +628,8 @@ fn login_rejects_stored_outputs_without_exposing_credentials() {
         &["auth", "login", "demo", "--credentials-stdin"],
         br#"{"user":"demo","password":"fixture","token":"stored-fixture"}"#,
     );
-    assert!(!out.status.success() && calls.len() == 1);
+    assert!(!out.status.success() && calls.len() == 2);
+    assert_eq!(calls[1]["parameters"]["action"], "link_info");
     assert_eq!(
         calls[0]["method"],
         "org.thehoster.forskapd.admin.DescribePlugin"
