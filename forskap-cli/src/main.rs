@@ -16,7 +16,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use anyhow::Result;
-use clap::Parser;
+use clap::FromArgMatches;
 
 // First, so the modules below see `out!` / `outln!`.
 #[macro_use]
@@ -41,10 +41,12 @@ mod friendly;
 mod item;
 mod migrate;
 mod pick;
+mod provider;
 mod refspec;
 mod state;
 mod style;
 mod watch;
+mod widgets;
 
 use cli::{Cli, Command, IssueCommand};
 use refspec::RefKind;
@@ -80,7 +82,22 @@ fn main() -> ExitCode {
 
 async fn run() -> Result<()> {
     migrate::run();
-    let Cli { color, command } = Cli::parse();
+    let words: Vec<_> = std::env::args_os().collect();
+    let discovery = provider::discover(cli::command(), &words);
+    let (tree, plugin) = tokio::time::timeout(std::time::Duration::from_secs(2), discovery)
+        .await
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("daemon timed out")))
+        .unwrap_or_else(|e| {
+            eprintln!("warning: plugin discovery failed: {e:#}");
+            (cli::command(), None)
+        });
+    let matches = tree.get_matches_from(words);
+    if let Some(plugin) = plugin {
+        style::init(*matches.get_one::<cli::ColorChoice>("color").unwrap());
+        note_old_name();
+        return provider::run(plugin, &matches).await;
+    }
+    let Cli { color, command } = Cli::from_arg_matches(&matches)?;
     style::init(color);
     if !matches!(command, Command::Tick { .. } | Command::Prompt) {
         note_old_name();
@@ -104,6 +121,7 @@ async fn run() -> Result<()> {
             cmd::activity::run(window.days, output.output).await
         }
         Command::Time { command } => cmd::time::run(command).await,
+        Command::Plugin { command } => cmd::plugin::run(command).await,
         Command::Auth { command } => cmd::auth::run(command).await,
         Command::Sync { command } => cmd::sync::run(command).await,
         Command::Queue { command } => cmd::queue::run(command).await,

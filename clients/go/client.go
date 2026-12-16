@@ -9,13 +9,14 @@ package orgthehosterforskapd
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 
 	"github.com/varlink/go/varlink"
+	"golang.org/x/mod/semver"
 )
 
 // NotAuthReason values reported inside a *NotAuthenticated error. The generated
@@ -63,6 +64,29 @@ const (
 const (
 	SourceGitlab HistorySource = "gitlab"
 	SourceQueued HistorySource = "queued"
+)
+
+// PluginErrorCode values returned in a *PluginError.
+const (
+	PluginUnknownPlugin        PluginErrorCode = "unknown_plugin"
+	PluginDisabled             PluginErrorCode = "plugin_disabled"
+	PluginUnknownCommand       PluginErrorCode = "unknown_command"
+	PluginInvalidArguments     PluginErrorCode = "invalid_arguments"
+	PluginStaleDescriptor      PluginErrorCode = "stale_descriptor"
+	PluginInvalidConfiguration PluginErrorCode = "invalid_configuration"
+	PluginLoginRequired        PluginErrorCode = "login_required"
+	PluginKeychainLocked       PluginErrorCode = "keychain_locked"
+	PluginKeychainUnavailable  PluginErrorCode = "keychain_unavailable"
+	PluginAccountMismatch      PluginErrorCode = "account_mismatch"
+	PluginPermissionDenied     PluginErrorCode = "permission_denied"
+	PluginMissingCoverage      PluginErrorCode = "missing_coverage"
+	PluginSyncFailed           PluginErrorCode = "sync_failed"
+	PluginSuperseded           PluginErrorCode = "superseded"
+	PluginInvalidOutput        PluginErrorCode = "invalid_output"
+	PluginLimitExceeded        PluginErrorCode = "limit_exceeded"
+	PluginTimedOut             PluginErrorCode = "timed_out"
+	PluginExecutionFailed      PluginErrorCode = "execution_failed"
+	PluginInternal             PluginErrorCode = "internal"
 )
 
 // DefaultAddress resolves the forskapd varlink address using the same
@@ -145,8 +169,41 @@ func (c *Client) Close() error {
 
 // Methods below map one-to-one onto the varlink interface. Errors returned by
 // the daemon surface as *InvalidArgument, *NotFound, *GitlabError,
-// *GitlabUnavailable, *Internal or *NotAuthenticated (match with errors.As);
+// *GitlabUnavailable, *Internal, *PluginError or *NotAuthenticated (match with errors.As);
 // optional parameters are pointers, where nil omits the field on the wire.
+
+// ListPlugins returns the enabled command namespaces.
+func (c *Client) ListPlugins(ctx context.Context) ([]PluginSummary, error) {
+	return ListPlugins().Call(ctx, c.conn)
+}
+
+// PluginDescription includes the revision to pass back in PluginInvokeOptions.
+type PluginDescription struct {
+	Descriptor PluginDescriptor
+	Revision   string
+}
+
+// DescribePlugin returns a plugin's public commands and schemas.
+func (c *Client) DescribePlugin(ctx context.Context, plugin string) (PluginDescription, error) {
+	descriptor, revision, err := DescribePlugin().Call(ctx, c.conn, plugin)
+	return PluginDescription{descriptor, revision}, err
+}
+
+// PluginResult carries the command's JSON result or a queued write receipt.
+type PluginResult struct {
+	Result   json.RawMessage
+	Warnings []string
+}
+
+// InvokePlugin runs a command path under plugin. Pass a JSON object for arguments
+// or nil for an empty object. A nil options pointer selects the daemon defaults.
+func (c *Client) InvokePlugin(ctx context.Context, plugin string, command []string, arguments json.RawMessage, options *PluginInvokeOptions) (PluginResult, error) {
+	if arguments == nil {
+		arguments = json.RawMessage("{}")
+	}
+	result, warnings, err := InvokePlugin().Call(ctx, c.conn, plugin, command, arguments, options)
+	return PluginResult{result, warnings}, err
+}
 
 // GetAssignedWorkItems returns the open issues assigned to the authenticated
 // user, work items of their project, optionally only those in any of the
@@ -335,40 +392,29 @@ type Status struct {
 
 // Compatible tells whether the daemon speaks an interface this binding can use.
 // Before 1.0 that takes the same minor version, as every interface change bumps
-// it; from 1.0 on the same major and a minor at least the binding's. A version
-// that doesn't parse is not compatible.
+// it; from 1.0 on the same major and a minor at least the binding's. Pre-release
+// bindings require the same pre-release. Stable clients can use a pre-release
+// of a later compatible minor.
 func (s Status) Compatible() bool {
 	return compatible(s.APIVersion, APIVersion)
 }
 
 func compatible(daemon, binding string) bool {
-	dMajor, dMinor, ok := majorMinor(daemon)
-	bMajor, bMinor, bOK := majorMinor(binding)
-	if !ok || !bOK || dMajor != bMajor {
+	d, b := "v"+daemon, "v"+binding
+	if !fullVersion(d) || !fullVersion(b) || semver.Major(d) != semver.Major(b) {
 		return false
 	}
-	if bMajor == 0 {
-		return dMinor == bMinor
+	if semver.Prerelease(b) != "" {
+		return semver.Compare(d, b) == 0
 	}
-	return dMinor >= bMinor
+	dm, bm := semver.MajorMinor(d), semver.MajorMinor(b)
+	return (dm == bm && semver.Prerelease(d) == "") ||
+		(semver.Major(b) != "v0" && semver.Compare(dm, bm) > 0)
 }
 
-// majorMinor reads "MAJOR.MINOR.PATCH", the patch (and anything after it)
-// unchecked.
-func majorMinor(version string) (major, minor uint64, ok bool) {
-	parts := strings.SplitN(version, ".", 3)
-	if len(parts) != 3 {
-		return 0, 0, false
-	}
-	major, err := strconv.ParseUint(parts[0], 10, 64)
-	if err != nil {
-		return 0, 0, false
-	}
-	minor, err = strconv.ParseUint(parts[1], 10, 64)
-	if err != nil {
-		return 0, 0, false
-	}
-	return major, minor, true
+// x/mod also accepts shorthand versions like v1.2.
+func fullVersion(v string) bool {
+	return semver.IsValid(v) && semver.Canonical(v) == strings.TrimSuffix(v, semver.Build(v))
 }
 
 // GetStatus returns the interface version the daemon speaks, its own version

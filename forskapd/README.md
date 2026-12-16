@@ -135,6 +135,29 @@ Keys are grouped into TOML tables, one per concern:
 Credentials are configured through `org.thehoster.forskapd.admin.Login` or by just
 calling `forskap auth login`.
 
+### Plugin overrides
+
+Use the namespace and job names from `forskap plugin inspect NAME`.
+For example, disable search for the sample plugin.
+
+```toml
+[plugins.example]
+search = false
+```
+
+By default the daemon uses its local IANA timezone, falling back to UTC.
+Changing the timezone or a value in `[plugins.NAME.settings]` starts a
+separate cache. Set `retention_secs` on a job to expire old observations.
+Permission lists can narrow the approved grants. Use an empty list to
+deny a capability. See [installation and login](../forskap-cli/README.md#local-plugins-experimental-v0)
+and [local and OCI updates](../docs/plugins/distribution.md).
+
+Queued plugin actions use the daemon's retry delays and lifetime. They retain
+their original account, settings, target and payload version across restarts.
+The worker checks the active installation and grants before replay and loads
+credentials from the keyring without prompting. Use `forskap queue list`
+to check for suspended or uncertain writes.
+
 ### Token rotation
 
 A token with an expiry date and the `self_rotate` scope is rotated by the daemon

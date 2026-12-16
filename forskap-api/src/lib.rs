@@ -3,6 +3,8 @@
 // The generated code takes a method's arguments one by one.
 #![allow(clippy::too_many_arguments)]
 
+pub mod plugin;
+
 // Every `Option` field of it is left out when absent rather than sent as
 // `null`: see build.rs.
 include!(concat!(env!("OUT_DIR"), "/org.thehoster.forskapd.rs"));
@@ -31,32 +33,23 @@ pub mod admin {
 /// Whether a daemon whose `GetStatus` says `api_version` speaks an interface
 /// a client built against [`API_VERSION`] can use. Before 1.0 that takes the
 /// same minor version, as every interface change bumps it (a patch is a fix to
-/// a binding alone); from 1.0 on the same major and a minor at least this
-/// one's. A version that doesn't parse is not compatible.
+/// a binding alone). From 1.0 on, the same major and a minor at least this
+/// one's. Pre-release clients require the same pre-release. Stable clients
+/// can use a pre-release of a later compatible minor.
 pub fn compatible(api_version: &str) -> bool {
     compatible_with(api_version, API_VERSION)
 }
 
 fn compatible_with(daemon: &str, client: &str) -> bool {
-    match (major_minor(daemon), major_minor(client)) {
-        (Some((0, d)), Some((0, c))) => d == c,
-        (Some((dm, d)), Some((cm, c))) => dm == cm && d >= c,
-        _ => false,
-    }
-}
-
-/// `MAJOR.MINOR.PATCH`, the patch (and anything after it) unchecked.
-fn major_minor(version: &str) -> Option<(u64, u64)> {
-    // Digits only: `parse` would take a sign.
-    let number = |s: &str| {
-        let digits = !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-        digits.then(|| s.parse().ok()).flatten()
+    use semver::Version;
+    let (Ok(d), Ok(c)) = (Version::parse(daemon), Version::parse(client)) else {
+        return false;
     };
-    let mut parts = version.splitn(3, '.');
-    let major = number(parts.next()?)?;
-    let minor = number(parts.next()?)?;
-    parts.next()?;
-    Some((major, minor))
+    if !c.pre.is_empty() {
+        return d.cmp_precedence(&c).is_eq();
+    }
+    d.major == c.major
+        && ((d.minor == c.minor && d.pre.is_empty()) || (c.major != 0 && d.minor > c.minor))
 }
 
 const SOCKET_NAME: &str = "forskapd.socket";
@@ -105,6 +98,12 @@ mod tests {
             ("1.4.0-rc.1", "1.2.0", true),
             ("", "0.32.0", false),
             ("0.32", "0.32.0", false),
+            ("1.4.0-rc.1+build", "1.4.0-rc.1", true),
+            ("1.4.0-rc.2", "1.4.0-rc.1", false),
+            ("1.4.0", "1.4.0-rc.1", false),
+            ("1.4.0-rc.1", "1.4.0", false),
+            ("0.32.bad", "0.32.0", false),
+            ("0.032.0", "0.32.0", false),
             ("v0.32.0", "0.32.0", false),
             ("+0.32.0", "0.32.0", false),
             ("0.x.0", "0.32.0", false),

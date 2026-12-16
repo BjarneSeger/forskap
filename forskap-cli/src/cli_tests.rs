@@ -403,8 +403,8 @@ fn queue_ids_are_not_negative() {
     assert!(matches!(
         ok(&["queue", "retry", "3"]),
         Command::Queue {
-            command: QueueCommand::Retry { id: 3 }
-        }
+            command: QueueCommand::Retry { target, confirm: false }
+        } if target.id == "3" && target.plugin.is_none()
     ));
     assert!(parse(&["queue", "dismiss", "-1"]).is_err());
 }
@@ -487,4 +487,51 @@ fn old_spellings_are_gone() {
     ] {
         assert!(parse(args).is_err(), "{args:?}");
     }
+}
+
+#[test]
+fn plugins_are_installed_at_runtime() {
+    assert!(parse(&["demo", "daily_metrics"]).is_err());
+    ok(&["plugin", "build", "-o", "demo.wasm"]);
+    ok(&["plugin", "build", "./cmd/demo", "-o", "demo.wasm"]);
+    ok(&["plugin", "build"]);
+    ok(&[
+        "plugin",
+        "package",
+        "raw.wasm",
+        "--manifest",
+        "manifest.json",
+    ]);
+    assert!(parse(&["plugin", "package", "raw.wasm"]).is_err());
+    ok(&["plugin", "install", "demo.wasm", "--yes"]);
+    ok(&["plugin", "list", "-o", "json"]);
+    ok(&["plugin", "inspect", "demo", "-o", "yaml"]);
+    ok(&["plugin", "enable", "demo"]);
+    ok(&["plugin", "disable", "demo"]);
+    ok(&[
+        "plugin",
+        "remove",
+        "demo",
+        "--yes",
+        "--purge",
+        "--credentials",
+    ]);
+    ok(&["auth", "login", "demo", "--credentials-stdin"]);
+    ok(&["auth", "login", "demo", "--from", "legacy-tool"]);
+    assert!(parse(&["auth", "login", "--from", "legacy-tool"]).is_err());
+    assert!(
+        parse(&[
+            "auth",
+            "login",
+            "demo",
+            "--from",
+            "legacy-tool",
+            "--credentials-stdin"
+        ])
+        .is_err()
+    );
+    ok(&["auth", "logout", "demo"]);
+    ok(&["auth", "login", "--host", "gitlab.test"]);
+    assert!(parse(&["auth", "login", "demo", "--host", "gitlab.test"]).is_err());
+    assert!(parse(&["auth", "login", "--credentials-stdin"]).is_err());
 }

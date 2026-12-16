@@ -166,6 +166,16 @@ as one is when the daemon starts before you log in — what its attempts came to
 when the next one comes. Those two are warnings; what takes a `forskap auth login`
 is an error.
 
+## Experimental source plugins
+
+[Build and inspect a Go plugin](forskap-cli/README.md#local-plugins-experimental-v0) locally with the CLI. Start the daemon to install it.
+Try the [example](plugins/example/internal/example/plugin.go) without credentials.
+The [v0 design](docs/plugins/design.md) and [Go SDK](sdk/go/README.md)
+describe how to add a source. See [distribution](docs/plugins/distribution.md) for
+local and OCI updates. Varlink 1.4 exposes discovery and invocation.
+The [standalone prototype](sdk/go/README.md#standalone-cli) builds a native
+Go CLI from the same commands and can link it to forskapd later.
+
 ## Config
 
 The CLI config lives at the path shown by `forskap config path`; get an annotated default

@@ -202,9 +202,9 @@ mod tests {
         }
         prune(&mut r, 0);
         assert_eq!(r.entries.len(), MAX_ENTRIES);
-        assert!(r.entries.get("issues:1:0").is_none(), "count 1 dropped");
-        assert!(r.entries.get("issues:1:1").is_none(), "count 2 dropped");
-        assert!(r.entries.get("issues:1:2").is_some());
+        assert!(!r.entries.contains_key("issues:1:0"), "count 1 dropped");
+        assert!(!r.entries.contains_key("issues:1:1"), "count 2 dropped");
+        assert!(r.entries.contains_key("issues:1:2"));
     }
 
     #[test]

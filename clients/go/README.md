@@ -12,7 +12,7 @@ those helpers with socket discovery and one method per varlink method.
 
 `Client` is the surface to build on: its methods keep their signatures as the
 interface grows. A method whose arguments can grow takes them in one struct
-(`SearchOptions`, `WorkItemFilter`, `NewWorkItem`, `Scope`), which gains optional
+(`SearchOptions`, `WorkItemFilter`, `NewWorkItem`, `Scope`, `PluginInvokeOptions`), which gains optional
 fields, and one with several results returns a struct; name the fields you set and
 your code keeps compiling. The generated call helpers (`Search().Call(…)`, …) follow
 the interface definition argument by argument and may change signature when it
@@ -113,6 +113,8 @@ to do next, and all but `NotAuthenticated` carry a `.Message`:
   `nil` where the daemon has none.
 - `*forskap.GitlabUnavailable` — GitLab was out of reach or answered 429/5xx and the
   daemon did not queue the call: whether it was carried out is unknown.
+- `*forskap.PluginError` — match `.Code` against the plugin constants,
+  such as `forskap.PluginStaleDescriptor`, and display `.Message`.
 - `*forskap.Internal` — the daemon failed on its own (its storage).
 - `*forskap.NotAuthenticated` — no valid credentials; `.Reason` is one of the
   `forskap.Reason*` constants (e.g. `forskap.ReasonLoggedOut`), `.Detail` is optional.
@@ -236,6 +238,34 @@ with `*forskap.NotAuthenticated`, GitLab refusing it (a parent it can't find
 included) with `*forskap.GitlabError`, and a network error, a 429 or a 5xx with
 `*forskap.GitlabUnavailable`. Don't retry the last blindly — GitLab may have created
 the issue before its answer was lost, and a second call files it again.
+
+### Plugin commands
+
+Since 1.4, `c.ListPlugins(ctx)` lists enabled namespaces. Use
+`c.DescribePlugin(ctx, name)` to check a command's `Path`, `Schema_version`,
+arguments and result fields. Each path's schema version is independent of
+`APIVersion`. Pass the revision back to reject a changed installation.
+
+```go
+description, err := c.DescribePlugin(ctx, "example")
+if err != nil {
+    return err
+}
+offline := true
+reply, err := c.InvokePlugin(ctx, "example", []string{"get", "item"},
+    json.RawMessage(`{"name":"beta"}`),
+    &forskap.PluginInvokeOptions{Revision: &description.Revision, Offline: &offline})
+if err != nil {
+    return err
+}
+// Decode reply.Result with encoding/json and display reply.Warnings.
+```
+
+`arguments` and `Result` are `json.RawMessage`, preserving integer precision.
+Pass `nil` for empty arguments or default options. For writes, check
+`command.Action != nil && command.Action.Queue` before requesting offline
+submission. A [queued write](../../forskapd/docs/varlink_interface.md#plugin-commands)
+returns `{"queued":true,"id":"..."}` in `Result`.
 
 ### The admin interface
 

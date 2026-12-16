@@ -91,6 +91,7 @@ impl ConnState {
 pub type SessionSlot = Arc<RwLock<ConnState>>;
 
 pub struct Handlers {
+    pub plugins: Option<Arc<crate::plugins::Registry>>,
     pub session: SessionSlot,
     /// The sync layer: the store every read serves from, plus the commands
     /// to refresh or clear it.

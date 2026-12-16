@@ -1,10 +1,15 @@
 // The dynamic completers are attached in complete.rs.
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
+
+/// The built-ins, available even without a daemon.
+pub fn command() -> clap::Command {
+    Cli::command()
+}
 
 #[derive(Parser)]
 #[command(
     name = "forskap",
-    about = "Cached GitLab CLI",
+    about = "Cached GitLab and plugin commands",
     version,
     max_term_width = 100
 )]
@@ -118,11 +123,12 @@ pub enum Command {
         #[command(subcommand)]
         command: EpicCommand,
     },
-    /// Search the cached issues, merge requests, epics, projects and groups.
+    /// Search cached GitLab items and plugin records.
     ///
     /// Matches titles, labels and project/group paths case-insensitively;
     /// `#123` finds issues/MRs by number, `&5` epics. Items you open often
-    /// rank first; with no query it lists just those.
+    /// rank first. With no query it lists just those. GitLab filters exclude
+    /// plugin records.
     Search {
         /// Search text. Omit it to list the frequently opened issues, MRs and
         /// epics.
@@ -162,21 +168,22 @@ pub enum Command {
         #[command(subcommand)]
         command: TimeCommand,
     },
-    /// The daemon's GitLab login.
+    /// Build and manage local Wasm plugins.
+    Plugin {
+        #[command(subcommand)]
+        command: PluginCommand,
+    },
+    /// Manage GitLab and plugin credentials.
     Auth {
         #[command(subcommand)]
         command: AuthCommand,
     },
-    /// The daemon's background sync with GitLab.
+    /// The daemon's background sync jobs.
     Sync {
         #[command(subcommand)]
         command: SyncCommand,
     },
-    /// Writes the daemon queued because GitLab was unreachable.
-    ///
-    /// They are sent once it is back, in the order they were made. One that
-    /// GitLab then rejects, or that outlives the retry window, is kept here
-    /// as failed.
+    /// Inspect and resolve queued GitLab writes and plugin actions.
     Queue {
         #[command(subcommand)]
         command: QueueCommand,
@@ -381,22 +388,124 @@ pub enum TimeCommand {
 
 #[derive(Subcommand)]
 pub enum AuthCommand {
-    /// Authenticate against GitLab.
-    ///
-    /// Asks for a personal access token and stores it in the OS keychain
-    /// (Keychain on macOS, secret-service on Linux).
+    /// Store credentials in the OS keychain for GitLab or a plugin.
     Login {
+        /// Installed plugin name. Omit for GitLab.
+        plugin: Option<String>,
+        /// Read plugin login fields as a JSON object, excluding stored outputs.
+        #[arg(long, requires = "plugin")]
+        credentials_stdin: bool,
+        /// Review a legacy keyring import interactively.
+        #[arg(
+            long,
+            value_name = "RECIPE",
+            requires = "plugin",
+            conflicts_with = "credentials_stdin"
+        )]
+        from: Option<String>,
         /// GitLab host (e.g. `gitlab.com` or `gitlab.mycorp.com`).
-        #[arg(long, default_value = "gitlab.com")]
+        #[arg(long, default_value = "gitlab.com", conflicts_with = "plugin")]
         host: String,
     },
-    /// Clear the stored credentials and disconnect the daemon from GitLab.
-    Logout,
+    /// Clear stored credentials for GitLab or a plugin.
+    Logout {
+        /// Installed plugin name. Omit for GitLab.
+        plugin: Option<String>,
+    },
     /// Print the host and user the daemon is logged in as.
     Status {
         #[command(flatten)]
         output: OutputArgs,
     },
+}
+
+#[derive(Subcommand)]
+pub enum PluginCommand {
+    /// Run a trusted Go package locally to describe it, then build for WASI.
+    ///
+    /// The native Go program runs with your permissions. No daemon is needed.
+    Build {
+        #[arg(default_value = ".")]
+        package: String,
+        /// Destination artifact. Defaults to NAME.wasm in the current directory.
+        #[arg(short, long, value_name = "FILE")]
+        output: Option<std::path::PathBuf>,
+    },
+    /// Embed a JSON manifest in a raw Wasm module without executing it.
+    Package {
+        module: std::path::PathBuf,
+        /// Plain v0 plugin manifest in JSON.
+        #[arg(long, value_name = "FILE")]
+        manifest: std::path::PathBuf,
+        /// Destination artifact. Defaults to NAME.wasm in the current directory.
+        #[arg(short, long, value_name = "FILE")]
+        output: Option<std::path::PathBuf>,
+    },
+    /// Review grants and install or replace a local plugin.
+    Install {
+        file: std::path::PathBuf,
+        /// Approve the artifact, its grants and any replacement without prompting.
+        #[arg(short, long, alias = "approve")]
+        yes: bool,
+    },
+    /// List installed plugins, including disabled ones.
+    List {
+        #[command(flatten)]
+        output: OutputArgs,
+    },
+    /// Show the descriptor and revision of an installed plugin or local Wasm file.
+    Inspect {
+        #[arg(value_name = "NAME_OR_FILE")]
+        plugin: String,
+        #[command(flatten)]
+        output: OutputArgs,
+    },
+    /// Enable an installed plugin.
+    Enable { plugin: String },
+    /// Suspend a plugin and hide its commands.
+    Disable { plugin: String },
+    /// Update a plugin from its configured source.
+    Update(PluginChange),
+    /// Restore the previous plugin version.
+    Rollback(PluginChange),
+    /// Uninstall a plugin, retaining cache and credentials by default.
+    Remove {
+        plugin: String,
+        /// Skip prompts and use the explicit deletion flags.
+        #[arg(short, long)]
+        yes: bool,
+        #[command(flatten)]
+        options: RemovalOptions,
+    },
+}
+
+#[derive(Args, serde::Serialize)]
+pub struct RemovalOptions {
+    /// Delete cached data.
+    #[arg(long)]
+    pub purge: bool,
+    /// Delete saved credentials.
+    #[arg(long)]
+    pub credentials: bool,
+    /// Choose what to do with outstanding actions. Required with --yes if any exist.
+    #[arg(long, value_enum)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue: Option<QueuePolicy>,
+}
+
+#[derive(Args)]
+pub struct PluginChange {
+    pub plugin: String,
+    /// Approve the reviewed artifact and its grants without prompting.
+    #[arg(short, long, alias = "approve")]
+    pub yes: bool,
+}
+
+#[derive(Clone, Copy, ValueEnum, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueuePolicy {
+    Keep,
+    Discard,
 }
 
 /// Carried by the views worth keeping an eye on.
@@ -467,20 +576,28 @@ pub enum QueueCommand {
         #[command(flatten)]
         watch: WatchArgs,
     },
-    /// Queue a failed write for another attempt.
+    /// Retry a failed write or plugin action.
     Retry {
-        /// Id as shown by `forskap queue list`.
-        #[arg(value_parser = clap::value_parser!(i64).range(0..))]
-        id: i64,
+        #[command(flatten)]
+        target: QueueTarget,
+        /// Retry an uncertain plugin action even if it may already have succeeded.
+        #[arg(long)]
+        confirm: bool,
     },
-    /// Drop a failed write.
-    Dismiss {
-        /// Id as shown by `forskap queue list`.
-        #[arg(value_parser = clap::value_parser!(i64).range(0..))]
-        id: i64,
-    },
-    /// Drop every failed write.
+    /// Drop a failed write or queued plugin action.
+    Dismiss(QueueTarget),
+    /// Drop every failed GitLab write. Plugin actions must be dismissed individually.
     Clear,
+}
+
+#[derive(Args)]
+pub struct QueueTarget {
+    /// ID shown by `forskap queue list`. Numeric IDs default to GitLab.
+    #[arg(value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    pub id: String,
+    /// Restrict to a plugin. Required for numeric plugin IDs.
+    #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    pub plugin: Option<String>,
 }
 
 #[derive(Subcommand)]

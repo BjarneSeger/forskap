@@ -21,6 +21,7 @@ use forskap_api::{
 
 use crate::error::{DormancyReason, Error};
 use crate::gitlab::{GitlabApi, Issuable, NewIssue};
+use crate::plugins::Error as PluginError;
 use crate::query::{in_group, namespace_of, parse_epic_query, parse_iid_query, text_matches};
 use crate::sync::Job;
 use crate::sync::jobs::{
@@ -659,8 +660,98 @@ fn recent_source(role: &WorkItemRole) -> (Job, &'static str) {
     }
 }
 
+fn plugin_failure<C: forskap_api::VarlinkCallError + ?Sized>(
+    call: &mut C,
+    error: PluginError,
+) -> varlink::Result<()> {
+    use forskap_api::{PluginErrorCode as Public, admin::PluginErrorCode as Admin};
+
+    let code = match error.code() {
+        Admin::unknown_plugin => Public::unknown_plugin,
+        Admin::plugin_disabled => Public::plugin_disabled,
+        Admin::unknown_command => Public::unknown_command,
+        Admin::invalid_arguments => Public::invalid_arguments,
+        Admin::stale_descriptor => Public::stale_descriptor,
+        Admin::invalid_configuration => Public::invalid_configuration,
+        Admin::login_required => Public::login_required,
+        Admin::keychain_locked => Public::keychain_locked,
+        Admin::keychain_unavailable => Public::keychain_unavailable,
+        Admin::account_mismatch => Public::account_mismatch,
+        Admin::permission_denied => Public::permission_denied,
+        Admin::missing_coverage => Public::missing_coverage,
+        Admin::sync_failed => Public::sync_failed,
+        Admin::superseded => Public::superseded,
+        Admin::invalid_output => Public::invalid_output,
+        Admin::limit_exceeded => Public::limit_exceeded,
+        Admin::timed_out => Public::timed_out,
+        Admin::execution_failed => Public::execution_failed,
+        Admin::approval_required
+        | Admin::invalid_artifact
+        | Admin::invalid_manifest
+        | Admin::internal => {
+            return call.reply_plugin_error(Public::internal, "plugin unavailable".into());
+        }
+    };
+    call.reply_plugin_error(code, error.to_string())
+}
+
 #[async_trait::async_trait]
 impl VarlinkInterface for Handlers {
+    async fn list_plugins(
+        &self,
+        call: &mut dyn forskap_api::Call_ListPlugins,
+    ) -> varlink::Result<()> {
+        call.reply(
+            self.plugins
+                .as_ref()
+                .map(|registry| registry.public_list())
+                .unwrap_or_default(),
+        )
+    }
+
+    async fn describe_plugin(
+        &self,
+        call: &mut dyn forskap_api::Call_DescribePlugin,
+        plugin: String,
+    ) -> varlink::Result<()> {
+        let Some(registry) = &self.plugins else {
+            return plugin_failure(call, PluginError::Unavailable);
+        };
+        let public = registry
+            .enabled_descriptor(&plugin)
+            .and_then(|(manifest, revision)| Ok((wire::plugin_descriptor(manifest)?, revision)));
+        match public {
+            Ok((descriptor, revision)) => call.reply(descriptor, revision),
+            Err(error) => plugin_failure(call, error),
+        }
+    }
+
+    async fn invoke_plugin(
+        &self,
+        call: &mut dyn forskap_api::Call_InvokePlugin,
+        plugin: String,
+        command: Vec<String>,
+        arguments: serde_json::Value,
+        options: Option<forskap_api::PluginInvokeOptions>,
+    ) -> varlink::Result<()> {
+        let Some(registry) = &self.plugins else {
+            return plugin_failure(call, PluginError::Unavailable);
+        };
+        let options = options.unwrap_or_default();
+        let options = match serde_json::to_value(forskap_api::plugin::InvokeOptions {
+            revision: options.revision,
+            offline: options.offline.unwrap_or_default(),
+            refresh: options.refresh.unwrap_or_default(),
+        }) {
+            Ok(options) => options,
+            Err(error) => return plugin_failure(call, error.into()),
+        };
+        match registry.invoke(&plugin, &command, arguments, options).await {
+            Ok((result, warnings)) => call.reply(result, warnings),
+            Err(error) => plugin_failure(call, error),
+        }
+    }
+
     #[instrument(skip(self, call))]
     async fn get_assigned_work_items(
         &self,

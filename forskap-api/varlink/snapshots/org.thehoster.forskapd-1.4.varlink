@@ -1,0 +1,537 @@
+interface org.thehoster.forskapd
+
+# A work item named by where it lives and its number.
+type WorkItemRef (
+  # The project of the work item named, or
+  project_id: ?int,
+  # its group: exactly one of the two is set.
+  group_id: ?int,
+  iid: int,
+  # "epic", …; absent when the naming side doesn't say.
+  type: ?string,
+  title: ?string,
+  # Absolute; absent when unknown.
+  web_url: ?string
+)
+
+# An issue, task, epic, …: GitLab's work item, of a project or of a group.
+type WorkItem (
+  # Global work item ID, unique across the GitLab instance.
+  id: int,
+  # Number within its project or group ("#42" of an issue, "&5" of an epic).
+  iid: int,
+  # "issue", "task", "incident", "test_case", "epic", …
+  type: string,
+  # The project of an issue, task, …; absent for an epic.
+  project_id: ?int,
+  # The group of an epic; absent for the rest.
+  group_id: ?int,
+  # Full path of that project ("team/api") or group ("team"): the stored
+  # one's, else the one in web_url; absent when neither gives it.
+  namespace_path: ?string,
+  title: string,
+  web_url: string,
+  # "opened" or "closed".
+  state: string,
+  # The epic an issue belongs to; absent when it has none, and for an epic.
+  parent: ?WorkItemRef,
+  # Seconds spent on it, GitLab's time_stats.total_time_spent: 0 when none is
+  # logged; absent for an epic.
+  time_spent: ?int,
+  # Board column the issue sits in: the first of its labels that is a list on
+  # the project's issue boards, else its state ("opened", "closed": a board's
+  # Open and Closed lists). Absent when the project's boards never synced, and
+  # for an epic.
+  board_column: ?string,
+  # Opens recorded through RecordOpen (within usage.retention_hours).
+  open_count: int,
+  # File of the project's avatar, see Project.avatar; absent when none, and
+  # for an epic.
+  project_avatar: ?string,
+  # Unix seconds, GitLab's updated_at as of the last sync; absent when unknown.
+  updated_at: ?int
+)
+
+# What a write or RecordOpen targets; an issue is a work_item.
+type IssuableKind (work_item, merge_request)
+
+# Where a HistoryEvent comes from.
+type HistorySource (
+  # A timelog synced from GitLab.
+  gitlab,
+  # A PostTime still waiting in the retry queue.
+  queued
+)
+
+# Time logged on an issue or merge request.
+type HistoryEvent (
+  # Unix seconds: spent_at for a synced entry, the enqueue time for a queued one.
+  timestamp: int,
+  source: HistorySource,
+  # What the time was logged on.
+  kind: IssuableKind,
+  project_id: int,
+  iid: int,
+  # Absent on a queued event whose issuable is not in the caches.
+  title: ?string,
+  # Absent like title.
+  web_url: ?string,
+  # Seconds; set on a synced entry, absent on a queued one.
+  time_spent: ?int,
+  # A queued PostTime's duration as it was given ("1h30m"); absent on a synced
+  # entry. The daemon can't turn it into seconds: GitLab's "1d" and "1w" depend
+  # on the instance's settings.
+  duration: ?string,
+  # The timelog's note; absent when it has none.
+  summary: ?string
+)
+
+# One of the user's contribution events (GitLab's GET /events).
+type ActivityEvent (
+  # Unix seconds.
+  timestamp: int,
+  # GitLab's action name: "pushed to", "opened", "commented on", "accepted",
+  # "joined", …
+  action: string,
+  # "Issue", "MergeRequest", "Milestone", …; of a comment, what was commented
+  # on; absent on pushes and membership events.
+  target_type: ?string,
+  # The target's number in its project, where it has one.
+  target_iid: ?int,
+  target_title: ?string,
+  # Absent for events outside a project.
+  project_id: ?int,
+  # Absent when neither the project nor the item is in the store.
+  project_path: ?string,
+  # The issue or MR, a pushed branch's commits, else the project; absent when
+  # unknown.
+  web_url: ?string,
+  # Pushes only: the branch or tag.
+  ref: ?string,
+  # Pushes only.
+  commit_count: ?int,
+  # Pushes only: the newest commit's title; absent when the ref was deleted.
+  commit_title: ?string,
+  # What the event did: a comment's first line (at most 200 characters, a cut
+  # one ends in …), a push's commit_title; absent for every other event.
+  description: ?string
+)
+
+# A write that exhausted its retry window or was rejected while draining.
+type FailedTask (
+  # Handle for RetryFailure and DismissFailure.
+  id: int,
+  # Which write failed: "PostTime", "Close", "AssignSelf", "UnassignSelf".
+  op: string,
+  kind: IssuableKind,
+  project_id: int,
+  iid: int,
+  # Operation-specific summary, e.g. the duration.
+  detail: string,
+  # The GitLab error that dead-lettered it.
+  error: string,
+  # Unix seconds.
+  queued_at: int,
+  # Unix seconds.
+  failed_at: int
+)
+
+# A write waiting in the retry queue. Since 1.3.
+type QueuedWrite (
+  # The FailedTask id it gets should it fail for good.
+  id: int,
+  # Which write: "PostTime", "Close", "AssignSelf", "UnassignSelf".
+  op: string,
+  kind: IssuableKind,
+  project_id: int,
+  iid: int,
+  # Operation-specific summary, e.g. the duration.
+  detail: string,
+  # Unix seconds.
+  queued_at: int,
+  # Attempts started so far, since the daemon's start.
+  attempts: int,
+  # An attempt is running.
+  running: bool,
+  # An earlier write to the same issue or merge request goes first.
+  blocked: bool,
+  # Unix seconds, not tried again before; absent unless it backs off.
+  next_attempt_at: ?int,
+  # Why the latest attempt failed; absent before the first failure.
+  last_error: ?string,
+  # Unix seconds its retry window ends at: an attempt that fails after that
+  # is its last (see FailedTask).
+  expires_at: int
+)
+
+type MergeRequest (
+  # Global MR ID, unique across the GitLab instance.
+  id: int,
+  # Per-project MR number (the "!7" shown in the UI).
+  iid: int,
+  project_id: int,
+  title: string,
+  web_url: string,
+  # "opened", "closed", "merged" or "locked".
+  state: string,
+  # Assignee usernames, as of the last sync.
+  assignees: []string,
+  # Opens recorded through RecordOpen (within usage.retention_hours).
+  open_count: int,
+  # File of the project's avatar, see Project.avatar; absent when none.
+  project_avatar: ?string,
+  # The project's full path ("team/api"): the stored project's, else the one
+  # in web_url; absent when neither gives it.
+  project_path: ?string,
+  # Unix seconds, GitLab's updated_at as of the last sync; absent when unknown.
+  updated_at: ?int
+)
+
+# A project the user is a member of.
+type Project (
+  id: int,
+  name: string,
+  # Full namespace path ("team/backend/api").
+  full_path: string,
+  web_url: string,
+  # Absolute path of the avatar image on the daemon's machine; absent when
+  # the daemon has none.
+  avatar: ?string,
+  # Whether the project is archived (read-only on GitLab).
+  archived: bool
+)
+
+# A group the user is a member of.
+type Group (
+  id: int,
+  name: string,
+  # Full group path ("team/backend").
+  full_path: string,
+  web_url: string
+)
+
+# The call fits the interface, but an argument's value is not acceptable (a
+# number that isn't positive, a malformed duration, a blank title, …): nothing
+# was sent to GitLab or stored. argument names it, a nested value by its path
+# ("project_id", "iid", "duration", "options.limit", "item.title", …).
+error InvalidArgument (argument: string, message: string)
+
+# The daemon has no such thing: a failure id RetryFailure or DismissFailure
+# doesn't know.
+error NotFound (message: string)
+
+# GitLab answered and refused the request.
+error GitlabError (
+  message: string,
+  # The HTTP status of GitLab's answer, 401 for a token it no longer takes;
+  # absent where the daemon has none (an answer it can't read).
+  status: ?int
+)
+
+# GitLab could not be reached, or answered 429 or 5xx, and the daemon did not
+# queue the call: whether GitLab carried it out is unknown.
+error GitlabUnavailable (message: string)
+
+# The daemon could not do it for a reason of its own, its storage failing.
+error Internal (message: string)
+
+# Why the daemon has no GitLab session.
+type NotAuthReason (
+  # No credentials stored (never logged in).
+  no_credentials,
+  # Reading the OS keychain failed (detail: the error), or it is locked
+  # (detail says so): then the daemon waits for it, and retrying is true.
+  keychain_error,
+  # Credentials exist but GitLab could not be reached (detail set); heals by
+  # itself.
+  unreachable,
+  # Credentials exist but GitLab rejected the token (detail set).
+  token_rejected,
+  # The user logged out.
+  logged_out
+)
+
+# The daemon has no live GitLab session; detail carries the host and the
+# underlying error for the reasons that have one. retrying (since 1.3): true
+# while the daemon gets a session by itself and there is nothing to do but
+# wait, false where it takes the user.
+error NotAuthenticated (reason: ?NotAuthReason, detail: ?string, retrying: ?bool)
+
+# The projects and groups a call keeps to: an item passes if it lies in any of
+# them. Nothing listed is no filter.
+type Scope (
+  # Project IDs.
+  projects: ?[]int,
+  # Group paths ("team/backend"), subgroups included.
+  groups: ?[]string
+)
+
+# Open issues assigned to the user, optionally only those in the scope.
+method GetAssignedWorkItems(scope: ?Scope) -> (work_items: []WorkItem)
+
+# Open merge requests assigned to the user, optionally only those in the scope.
+method GetAssignedMergeRequests(scope: ?Scope) -> (merge_requests: []MergeRequest)
+
+# Which of ListWorkItems' lists: the issues the user authored, or is assigned to.
+type WorkItemRole (author, assignee)
+
+# The states ListWorkItems filters by; WorkItem.state carries them.
+type WorkItemState (opened, closed)
+
+# Which of the user's own issues ListWorkItems lists; nothing set is all of
+# them.
+type WorkItemFilter (
+  # One of the two lists; absent: both, an issue in both listed once.
+  role: ?WorkItemRole,
+  # Unix seconds: only issues updated at or after it.
+  updated_after: ?int,
+  # Only issues in one of these states; absent or empty: both.
+  states: ?[]WorkItemState
+)
+
+# The user's own issues, closed ones included, updated recently; newest-updated
+# first.
+method ListWorkItems(filter: ?WorkItemFilter) -> (work_items: []WorkItem)
+
+# The result sets of a Search.
+type SearchKind (work_items, merge_requests, projects, groups)
+
+# How a Search narrows its results; nothing set narrows nothing.
+type SearchOptions (
+  # The result sets to fill; absent or empty: all four.
+  kinds: ?[]SearchKind,
+  # Caps each result set; issues and epics share theirs. Absent: 50.
+  limit: ?int,
+  # Keeps every result set to these projects and groups.
+  scope: ?Scope,
+  # Keeps only the work items of these types ("issue", "task", "epic", …),
+  # compared case-insensitively; absent or empty: every type.
+  types: ?[]string,
+  # Leaves out the work items of these types, compared the same way.
+  exclude_types: ?[]string,
+  # With an empty query, every row matches instead of only the frequently
+  # opened ones; absent: false. A query that isn't empty ignores it. Since 1.1.
+  match_all: ?bool
+)
+
+# Searches the cached corpus; work items and merge requests rank by their
+# RecordOpen counts.
+method Search(query: string, options: ?SearchOptions) -> (work_items: []WorkItem, merge_requests: []MergeRequest, projects: []Project, groups: []Group)
+
+# Logs spent time on an issue or merge request; queued while GitLab is away.
+# queued (since 1.3): true when it was queued instead of applied (GetQueue
+# lists it), absent when GitLab applied it.
+method PostTime(project_id: int, iid: int, kind: IssuableKind, duration: string, summary: ?string) -> (queued: ?bool)
+
+# Closes an issue or merge request; queued while GitLab is away. queued: as
+# for PostTime.
+method Close(project_id: int, iid: int, kind: IssuableKind) -> (queued: ?bool)
+
+# Assigns the user to an issue or merge request; queued while GitLab is away.
+# queued: as for PostTime.
+method AssignSelf(project_id: int, iid: int, kind: IssuableKind) -> (queued: ?bool)
+
+# Removes the user from an issue's or merge request's assignees; queued while
+# GitLab is away. queued: as for PostTime.
+method UnassignSelf(project_id: int, iid: int, kind: IssuableKind) -> (queued: ?bool)
+
+# The issue CreateWorkItem files.
+type NewWorkItem (
+  # Not blank.
+  title: string,
+  # GitLab Markdown.
+  description: ?string,
+  # Label names, none with a comma; GitLab creates the ones the project lacks.
+  labels: ?[]string,
+  # Assigns the issue to the user; absent: nobody is assigned.
+  assign_self: ?bool,
+  # The epic to put the issue under, by its group_id and iid (type absent or
+  # "epic", title and web_url ignored); needs GitLab Premium.
+  parent: ?WorkItemRef
+)
+
+# Creates an issue in a project, optionally under an epic. Sent to GitLab once,
+# never queued. iid and web_url are absent where GitLab created the issue but
+# its answer didn't say them.
+method CreateWorkItem(project_id: int, item: NewWorkItem) -> (iid: ?int, web_url: ?string)
+
+# Counts an open of a project's work item or merge request, or of a group's
+# epic. Local only: works while dormant.
+method RecordOpen(kind: IssuableKind, iid: int, project_id: ?int, group_id: ?int) -> ()
+
+# Time logged in the last days (default 7): synced timelogs and queued PostTimes.
+method GetHistory(days: ?int) -> (events: []HistoryEvent)
+
+# The user's contribution events of the last days (default 7), newest first.
+method GetActivity(days: ?int) -> (events: []ActivityEvent)
+
+# A description template of a project: a file under .gitlab/issue_templates or
+# .gitlab/merge_request_templates on its default branch, as GitLab's "Choose a
+# template" offers it.
+type DescriptionTemplate (
+  # What it describes: work_item for GitLab's issue templates, which every
+  # work item type shares.
+  kind: IssuableKind,
+  # The file name without ".md".
+  name: string,
+  # GitLab Markdown.
+  content: string
+)
+
+# The description templates of a project, by kind and name; kind keeps one
+# kind. Served from the cache: empty for a project whose templates haven't
+# synced (not a member project, or not yet), as for one that has none.
+method GetDescriptionTemplates(project_id: int, kind: ?IssuableKind) -> (templates: []DescriptionTemplate)
+
+# The writes waiting in the retry queue, oldest first, which is the order they
+# are sent in, and until when (unix seconds) a GitLab rate limit holds them
+# all. Without a session none is sent: GetStatus says whether there is one.
+# Never an error. Since 1.3.
+method GetQueue() -> (writes: []QueuedWrite, paused_until: ?int)
+
+# The dead-lettered writes.
+method GetFailures() -> (failures: []FailedTask)
+
+# Queues a dead-lettered write again.
+method RetryFailure(id: int) -> ()
+
+# Drops a dead-lettered write.
+method DismissFailure(id: int) -> ()
+
+# Drops every dead-lettered write.
+method ClearFailures() -> ()
+
+# How the daemon stands without a GitLab session. Since 1.3.
+type Dormancy (
+  # Unix seconds, since when it has none; its start, if it had none then.
+  since: ?int,
+  # True while the daemon gets a session by itself: it reconnects to a GitLab
+  # it can't reach, or waits for a locked keychain. False where it waits for
+  # a login, or auto-reconnect is off.
+  retrying: bool,
+  # Unix seconds of its next attempt; absent when none is scheduled.
+  retry_at: ?int,
+  # Attempts since `since`; absent before the first.
+  attempts: ?int,
+  # Why the latest attempt failed; detail keeps why the session was lost.
+  last_error: ?string
+)
+
+# The interface version the daemon speaks, its own version and its session:
+# the account while connected, else why not and, since 1.3, how it stands
+# without one (dormancy). Never an error.
+method GetStatus() -> (api_version: string, daemon_version: string, connected: bool, reason: ?NotAuthReason, detail: ?string, host: ?string, username: ?string, user_id: ?int, dormancy: ?Dormancy)
+
+# What the daemon's token rotation is at. Since 1.3.
+type TokenRotation (
+  # Unix seconds the daemon rotates the token at; absent while it doesn't.
+  at: ?int,
+  # Why the token is not rotated, in words; absent while it is, and while the
+  # daemon hasn't read the token's lifetime yet.
+  skipped: ?string,
+  # Why the latest attempt (reading the lifetime, or rotating) failed.
+  last_error: ?string,
+  # Unix seconds of the next attempt after a failure.
+  retry_at: ?int,
+  # True while the rotated token is not in the keychain yet: a daemon
+  # restart before then needs `forskap auth login` with a new token.
+  unsaved: ?bool
+)
+
+# The connected host and user, when the token expires and, since 1.3, what
+# the rotation is at.
+method WhoAmI() -> (host: string, user_id: int, username: string, token_expires_at: ?int, token_rotates: bool, rotation: ?TokenRotation)
+
+# An enabled command namespace. Since 1.4.
+type PluginSummary (name: string, version: string, about: string)
+
+# Use name as the arguments key. A nonempty long with an empty value
+# denotes a boolean flag. All other arguments take strings.
+type PluginArgument (
+  name: string,
+  long: string,
+  help: string,
+  value: string,
+  default: ?string,
+  required: bool,
+  conflicts: string,
+  suggestions: []string,
+  completion: string
+)
+
+# Record types for commands that return cached data directly.
+type PluginResource (name: string, fields: [string]string)
+
+# A named result of a direct read. An empty field selects the whole record.
+type PluginInput (name: string, resource: string, single: bool, field: string)
+
+# Whether the caller can submit this action offline.
+type PluginAction (queue: bool)
+
+type PluginCommand (
+  path: []string,
+  about: string,
+  # Version of this path's arguments and result, independent of the host ABI.
+  schema_version: int,
+  arguments: []PluginArgument,
+  # Field types of the immediate result. Direct reads use inputs instead.
+  result: [string]string,
+  inputs: []PluginInput,
+  range_arg: string,
+  # Optional presentation instructions for the structured result.
+  widgets: []object,
+  # Present only for writes.
+  action: ?PluginAction
+)
+
+type PluginDescriptor (
+  name: string,
+  version: string,
+  about: string,
+  commands: []PluginCommand,
+  resources: []PluginResource
+)
+
+type PluginInvokeOptions (
+  # Pass DescribePlugin's revision to reject a changed descriptor.
+  revision: ?string,
+  # Require cached coverage or queue an eligible write.
+  offline: ?bool,
+  # Explicitly refresh cached inputs. Incompatible with offline.
+  refresh: ?bool
+)
+
+type PluginErrorCode (
+  unknown_plugin,
+  plugin_disabled,
+  unknown_command,
+  invalid_arguments,
+  stale_descriptor,
+  invalid_configuration,
+  login_required,
+  keychain_locked,
+  keychain_unavailable,
+  account_mismatch,
+  permission_denied,
+  missing_coverage,
+  sync_failed,
+  superseded,
+  invalid_output,
+  limit_exceeded,
+  timed_out,
+  execution_failed,
+  internal
+)
+
+# Branch on code. The message is for display.
+error PluginError(code: PluginErrorCode, message: string)
+
+# Enabled namespaces only. Since 1.4.
+method ListPlugins() -> (plugins: []PluginSummary)
+
+# The public command tree and an opaque revision. Since 1.4.
+method DescribePlugin(plugin: string) -> (descriptor: PluginDescriptor, revision: string)
+
+# Pass a command path without its namespace. A queued write returns
+# {"queued":true,"id":"..."} in result. Since 1.4.
+method InvokePlugin(plugin: string, command: []string, arguments: object, options: ?PluginInvokeOptions) -> (result: object, warnings: []string)

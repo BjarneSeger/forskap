@@ -1,0 +1,16 @@
+export GOWORK := "off"
+
+build output="example.wasm":
+    GOPROXY=off {{quote(env("FORSKAP", "forskap"))}} plugin build . -o {{quote(output)}}
+
+test:
+    GOPROXY=off go test ./...
+
+standalone output="example":
+    go -C cmd/example build -buildvcs=false -trimpath -o {{quote(absolute_path(output))}} .
+
+standalone-embedded output="example": (build "cmd/example/plugin.wasm")
+    go -C cmd/example build -buildvcs=false -trimpath -tags embed_wasm -o {{quote(absolute_path(output))}} .
+
+publish reference: build
+    oras push --artifact-type application/vnd.forskap.plugin.v0 {{quote(reference)}} example.wasm:application/wasm

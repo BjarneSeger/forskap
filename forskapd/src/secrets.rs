@@ -1,10 +1,10 @@
 //! OS-level credential storage.
 //!
-//! macOS: Keychain (data-protection / iCloud-synchronized item).
+//! macOS: Keychain (data protection).
 //! Linux: secret-service via `oo7`.
 //!
-//! A single entry holds both host and token as a JSON blob — one logged-in
-//! account at a time, matching the daemon's single-host model.
+//! GitLab keeps its host and token together. Each plugin installation has
+//! a separate entry, independent of the plugin's public name.
 //!
 //! The daemon reaches the OS keychain only through [`Keychain::Os`]; a dry
 //! run (`--dry-run`) holds [`Keychain::Disabled`], which answers every call
@@ -86,7 +86,7 @@ impl Keychain {
             Self::Os => load(unlock).await,
             Self::Disabled(refused) => Err(refuse(refused, "read")),
             #[cfg(test)]
-            Self::Fake(fake) => fake.open(unlock).map(|held| held.clone()),
+            Self::Fake(fake) => fake.open(unlock).map(|held| held.gitlab.clone()),
         }
     }
 
@@ -97,7 +97,7 @@ impl Keychain {
             #[cfg(test)]
             Self::Fake(fake) => fake
                 .open(unlock)
-                .map(|mut held| *held = Some(creds.clone())),
+                .map(|mut held| held.gitlab = Some(creds.clone())),
         }
     }
 
@@ -106,7 +106,95 @@ impl Keychain {
             Self::Os => delete(unlock).await,
             Self::Disabled(refused) => Err(refuse(refused, "delete")),
             #[cfg(test)]
-            Self::Fake(fake) => fake.open(unlock).map(|mut held| *held = None),
+            Self::Fake(fake) => fake.open(unlock).map(|mut held| held.gitlab = None),
+        }
+    }
+
+    pub(crate) async fn load_plugin(
+        &self,
+        installation: &str,
+        unlock: Unlock,
+    ) -> Result<Option<platform::Secret>> {
+        self.load_entry(plugin_service(installation)?, unlock).await
+    }
+
+    pub(crate) async fn load_shared(
+        &self,
+        id: &str,
+        unlock: Unlock,
+    ) -> Result<Option<platform::Secret>> {
+        self.load_entry(format!("{SHARED_PREFIX}{id}"), unlock)
+            .await
+    }
+
+    async fn load_entry(
+        &self,
+        service: String,
+        unlock: Unlock,
+    ) -> Result<Option<platform::Secret>> {
+        match self {
+            Self::Os => platform::load(&service, unlock).await,
+            Self::Disabled(refused) => Err(refuse(refused, "read")),
+            #[cfg(test)]
+            Self::Fake(fake) => Ok(fake
+                .open(unlock)?
+                .plugins
+                .get(&service)
+                .map(|bytes| platform::Secret::from(bytes.as_slice()))),
+        }
+    }
+
+    pub(crate) async fn store_plugin(
+        &self,
+        installation: &str,
+        payload: Vec<u8>,
+        unlock: Unlock,
+    ) -> Result<()> {
+        self.store_entry(plugin_service(installation)?, payload, unlock)
+            .await
+    }
+
+    pub(crate) async fn store_shared(
+        &self,
+        id: &str,
+        payload: Vec<u8>,
+        unlock: Unlock,
+    ) -> Result<()> {
+        self.store_entry(format!("{SHARED_PREFIX}{id}"), payload, unlock)
+            .await
+    }
+
+    async fn store_entry(&self, service: String, payload: Vec<u8>, unlock: Unlock) -> Result<()> {
+        match self {
+            Self::Os => platform::store(&service, payload, unlock).await,
+            Self::Disabled(refused) => Err(refuse(refused, "write")),
+            #[cfg(test)]
+            Self::Fake(fake) => {
+                fake.open(unlock)?.plugins.insert(service, payload);
+                Ok(())
+            }
+        }
+    }
+
+    pub(crate) async fn delete_plugin(&self, installation: &str, unlock: Unlock) -> Result<()> {
+        self.delete_entry(plugin_service(installation)?, unlock)
+            .await
+    }
+
+    pub(crate) async fn delete_shared(&self, id: &str, unlock: Unlock) -> Result<()> {
+        self.delete_entry(format!("{SHARED_PREFIX}{id}"), unlock)
+            .await
+    }
+
+    async fn delete_entry(&self, service: String, unlock: Unlock) -> Result<()> {
+        match self {
+            Self::Os => platform::delete(&service, unlock).await,
+            Self::Disabled(refused) => Err(refuse(refused, "delete")),
+            #[cfg(test)]
+            Self::Fake(fake) => {
+                fake.open(unlock)?.plugins.remove(&service);
+                Ok(())
+            }
         }
     }
 }
@@ -114,21 +202,46 @@ impl Keychain {
 /// A keychain in memory, for tests of what the daemon does around a locked
 /// one: nobody ever answers its unlock prompt.
 #[cfg(test)]
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct FakeKeychain {
     locked: std::sync::atomic::AtomicBool,
-    creds: std::sync::Mutex<Option<Credentials>>,
+    entries: std::sync::Mutex<FakeEntries>,
     asked: AtomicUsize,
+    state: std::sync::OnceLock<tempfile::TempDir>,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct FakeEntries {
+    gitlab: Option<Credentials>,
+    plugins: std::collections::HashMap<String, Vec<u8>>,
+}
+
+#[cfg(test)]
+impl std::fmt::Debug for FakeKeychain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeKeychain").finish_non_exhaustive()
+    }
 }
 
 #[cfg(test)]
 impl FakeKeychain {
+    pub fn state_dir(&self) -> &std::path::Path {
+        self.state
+            .get_or_init(|| tempfile::tempdir().unwrap())
+            .path()
+    }
+
     /// A locked keychain holding `creds`.
     pub fn locked(creds: Option<Credentials>) -> Arc<Self> {
         Arc::new(Self {
             locked: true.into(),
-            creds: creds.into(),
-            asked: AtomicUsize::new(0),
+            entries: FakeEntries {
+                gitlab: creds,
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
         })
     }
 
@@ -137,24 +250,28 @@ impl FakeKeychain {
         self.locked.store(false, Ordering::SeqCst);
     }
 
+    pub fn lock(&self) {
+        self.locked.store(true, Ordering::SeqCst);
+    }
+
     /// How many calls came with leave to ask for an unlock.
     pub fn asked(&self) -> usize {
         self.asked.load(Ordering::SeqCst)
     }
 
-    /// What it holds.
+    /// The stored GitLab credentials.
     pub fn held(&self) -> Option<Credentials> {
-        self.creds.lock().unwrap().clone()
+        self.entries.lock().unwrap().gitlab.clone()
     }
 
-    fn open(&self, unlock: Unlock) -> Result<std::sync::MutexGuard<'_, Option<Credentials>>> {
+    fn open(&self, unlock: Unlock) -> Result<std::sync::MutexGuard<'_, FakeEntries>> {
         if unlock != Unlock::Never {
             self.asked.fetch_add(1, Ordering::SeqCst);
         }
         if self.locked.load(Ordering::SeqCst) {
             return Err(Error::KeychainLocked);
         }
-        Ok(self.creds.lock().unwrap())
+        Ok(self.entries.lock().unwrap())
     }
 }
 
@@ -170,6 +287,15 @@ fn refuse(refused: &AtomicUsize, op: &'static str) -> Error {
 const SERVICE: &str = "forskapd";
 /// Service name from before the rename; read once, then moved to [`SERVICE`].
 const LEGACY_SERVICE: &str = "gitlab-trackrd";
+const SHARED_PREFIX: &str = "forskap.shared.";
+const PLUGIN_PREFIX: &str = "forskapd.plugin.";
+
+fn plugin_service(installation: &str) -> Result<String> {
+    if installation.is_empty() || installation.contains('\0') {
+        return Err(Error::Secrets("invalid plugin installation ID".into()));
+    }
+    Ok(format!("{PLUGIN_PREFIX}{installation}"))
+}
 
 /// A GitLab token. `Debug` is redacted, so it can't leak through a log line.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -199,13 +325,14 @@ pub struct Credentials {
 }
 
 async fn load(unlock: Unlock) -> Result<Option<Credentials>> {
-    if let Some(creds) = platform::load(SERVICE, unlock).await? {
-        return Ok(Some(creds));
+    if let Some(bytes) = platform::load(SERVICE, unlock).await? {
+        return decode(&bytes).map(Some);
     }
-    let Some(creds) = platform::load(LEGACY_SERVICE, unlock).await? else {
+    let Some(bytes) = platform::load(LEGACY_SERVICE, unlock).await? else {
         return Ok(None);
     };
-    match platform::store(&creds, unlock).await {
+    let creds = decode(&bytes)?;
+    match store(&creds, unlock).await {
         Ok(()) => {
             if let Err(e) = platform::delete(LEGACY_SERVICE, unlock).await {
                 warn!(error = %e, "removing the legacy keychain entry failed");
@@ -217,7 +344,7 @@ async fn load(unlock: Unlock) -> Result<Option<Credentials>> {
 }
 
 async fn store(creds: &Credentials, unlock: Unlock) -> Result<()> {
-    platform::store(creds, unlock).await
+    platform::store(SERVICE, encode(creds)?, unlock).await
 }
 
 async fn delete(unlock: Unlock) -> Result<()> {
@@ -247,44 +374,52 @@ fn decode(bytes: &[u8]) -> Result<Credentials> {
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use super::{Credentials, Error, Result, SERVICE, Unlock, decode, encode};
+    use super::{Error, PLUGIN_PREFIX, Result, Unlock};
     use security_framework::passwords::{
         PasswordOptions, delete_generic_password_options, generic_password,
         set_generic_password_options,
     };
 
     const ACCOUNT: &str = "default";
+    pub type Secret = Vec<u8>;
 
     fn options(service: &str, synchronized: Option<bool>) -> PasswordOptions {
         let mut opts = PasswordOptions::new_generic_password(service, ACCOUNT);
-        opts.set_access_synchronized(synchronized);
+        if service.starts_with(PLUGIN_PREFIX) {
+            opts.use_protected_keychain();
+            opts.set_access_synchronized(Some(false));
+        } else {
+            opts.set_access_synchronized(synchronized);
+        }
         opts
     }
 
-    pub async fn load(service: &'static str, _unlock: Unlock) -> Result<Option<Credentials>> {
-        let blob = tokio::task::spawn_blocking(move || generic_password(options(service, None)))
+    pub async fn load(service: &str, _unlock: Unlock) -> Result<Option<Secret>> {
+        let service = service.to_owned();
+        let blob = tokio::task::spawn_blocking(move || generic_password(options(&service, None)))
             .await
             .map_err(|e| Error::Secrets(format!("join: {e}")))?;
         match blob {
-            Ok(bytes) => Ok(Some(decode(&bytes)?)),
+            Ok(bytes) => Ok(Some(bytes)),
             Err(e) if e.code() == security_framework_sys::base::errSecItemNotFound => Ok(None),
             Err(e) => Err(Error::Secrets(e.to_string())),
         }
     }
 
-    pub async fn store(creds: &Credentials, _unlock: Unlock) -> Result<()> {
-        let payload = encode(creds)?;
+    pub async fn store(service: &str, payload: Vec<u8>, _unlock: Unlock) -> Result<()> {
+        let service = service.to_owned();
         tokio::task::spawn_blocking(move || {
-            set_generic_password_options(&payload, options(SERVICE, Some(true)))
+            set_generic_password_options(&payload, options(&service, Some(true)))
         })
         .await
         .map_err(|e| Error::Secrets(format!("join: {e}")))?
         .map_err(|e| Error::Secrets(e.to_string()))
     }
 
-    pub async fn delete(service: &'static str, _unlock: Unlock) -> Result<()> {
+    pub async fn delete(service: &str, _unlock: Unlock) -> Result<()> {
+        let service = service.to_owned();
         let r = tokio::task::spawn_blocking(move || {
-            delete_generic_password_options(options(service, None))
+            delete_generic_password_options(options(&service, None))
         })
         .await
         .map_err(|e| Error::Secrets(format!("join: {e}")))?;
@@ -333,10 +468,31 @@ mod tests {
             keychain.delete(Unlock::Ask).await,
             Err(Error::NoKeychain)
         ));
+        assert!(matches!(
+            keychain.load_plugin("one", Unlock::Never).await,
+            Err(Error::NoKeychain)
+        ));
+        assert!(matches!(
+            keychain.store_plugin("one", vec![], Unlock::Ask).await,
+            Err(Error::NoKeychain)
+        ));
+        assert!(matches!(
+            keychain.delete_plugin("one", Unlock::Ask).await,
+            Err(Error::NoKeychain)
+        ));
         assert!(matches!(keychain.require(), Err(Error::NoKeychain)));
         // A clone counts into the same tally: the one the handlers hold is
         // the one a test reads.
-        assert_eq!(keychain.clone().refused(), 3, "require() is no call");
+        assert_eq!(keychain.clone().refused(), 6, "require() is no call");
+    }
+
+    #[test]
+    fn plugin_services_are_scoped_and_never_alias_native_entries() {
+        assert!(plugin_service("").is_err());
+        assert!(plugin_service("one\0two").is_err());
+        for service in [SERVICE, LEGACY_SERVICE] {
+            assert_ne!(plugin_service(service).unwrap(), service);
+        }
     }
 
     #[test]
@@ -424,41 +580,65 @@ mod platform {
     use std::sync::Arc;
 
     use oo7::Keyring;
+    pub use oo7::Secret;
     use oo7::dbus::{Error as DBusError, ServiceError};
     use tokio::sync::Mutex;
 
-    use super::{Credentials, Error, Result, SERVICE, Unlock, decode, encode};
+    use super::{Error, Result, Unlock};
 
-    /// The daemon's one Secret Service client. Every `Keyring::new` is a new
-    /// D-Bus connection whose first call is OpenSession, and gnome-keyring 50
-    /// can abort on exactly that (upstream #190) — one client per daemon life
-    /// keeps that to the start. Dropped after a failed call, which is tried
-    /// once more on a new one where the client was from before (see
-    /// [`stale`]); a locked keyring is no failed call, and keeps it.
-    static KEYRING: Mutex<Option<Arc<Keyring>>> = Mutex::const_new(None);
+    // Cache one client per backend. Repeated OpenSession calls can crash
+    // gnome-keyring 50 (upstream #190). See stale for retry behavior.
+    type Slot = Mutex<Option<Arc<Keyring>>>;
+    static KEYRING: Slot = Mutex::const_new(None);
+    static SHARED: Slot = Mutex::const_new(None);
 
-    fn attributes(service: &'static str) -> HashMap<&'static str, &'static str> {
-        HashMap::from([("service", service)])
+    fn attributes(service: &str) -> HashMap<&'static str, &str> {
+        let mut attrs = HashMap::from([("service", service)]);
+        if service.starts_with(super::SHARED_PREFIX) {
+            attrs.insert("username", "default");
+        }
+        attrs
     }
 
     fn secrets(e: impl std::fmt::Display) -> Error {
         Error::Secrets(e.to_string())
     }
 
-    /// The client, and whether it is one from an earlier call.
-    async fn open() -> Result<(Arc<Keyring>, bool)> {
-        let mut slot = KEYRING.lock().await;
+    // Match go-keyring's login collection, including its default alias fallback.
+    async fn shared_keyring() -> Result<Keyring> {
+        let service = oo7::dbus::Service::new().await.map_err(secrets)?;
+        let collections = service.collections().await.map_err(secrets)?;
+        let login = collections
+            .into_iter()
+            .find(|c| c.path().as_str() == "/org/freedesktop/secrets/collection/login");
+        let collection = match login {
+            Some(login) => login,
+            None => service
+                .with_alias("default")
+                .await
+                .map_err(secrets)?
+                .ok_or_else(|| secrets("missing Secret Service login collection"))?,
+        };
+        Ok(Keyring::DBus(collection))
+    }
+
+    async fn open(shared: bool, slot: &Slot) -> Result<(Arc<Keyring>, bool)> {
+        let mut slot = slot.lock().await;
         if let Some(kr) = slot.as_ref() {
             return Ok((Arc::clone(kr), true));
         }
-        let kr = Arc::new(Keyring::new().await.map_err(secrets)?);
+        let kr = Arc::new(if shared {
+            shared_keyring().await?
+        } else {
+            Keyring::new().await.map_err(secrets)?
+        });
         *slot = Some(Arc::clone(&kr));
         Ok((kr, false))
     }
 
     /// Drop `kr` from the slot, unless a newer client took its place.
-    async fn forget(kr: &Arc<Keyring>) {
-        let mut slot = KEYRING.lock().await;
+    async fn forget(slot: &Slot, kr: &Arc<Keyring>) {
+        let mut slot = slot.lock().await;
         if slot.as_ref().is_some_and(|held| Arc::ptr_eq(held, kr)) {
             *slot = None;
         }
@@ -522,12 +702,18 @@ mod platform {
 
     /// Run `op` on the keyring once it is open, asking the user to unlock it
     /// where `unlock` allows.
-    async fn with_keyring<T>(unlock: Unlock, op: impl Fn(Arc<Keyring>) -> Run<T>) -> Result<T> {
-        let (mut kr, cached) = open().await?;
+    async fn with_keyring<T>(
+        service: &str,
+        unlock: Unlock,
+        op: impl Fn(Arc<Keyring>) -> Run<T>,
+    ) -> Result<T> {
+        let shared = service.starts_with(super::SHARED_PREFIX);
+        let slot = if shared { &SHARED } else { &KEYRING };
+        let (mut kr, cached) = open(shared, slot).await?;
         let mut result = attempt(&kr, unlock, &op).await;
         if result.as_ref().is_err_and(|e| stale(cached, e)) {
-            forget(&kr).await;
-            (kr, _) = open().await?;
+            forget(slot, &kr).await;
+            (kr, _) = open(shared, slot).await?;
             result = attempt(&kr, unlock, &op).await;
         }
         match result {
@@ -537,42 +723,51 @@ mod platform {
             // new one, and its OpenSession, per look at a locked keyring.
             Err(e) if locked(&e) => Err(Error::KeychainLocked),
             Err(e) => {
-                forget(&kr).await;
+                forget(slot, &kr).await;
                 Err(secrets(e))
             }
         }
     }
 
-    pub async fn load(service: &'static str, unlock: Unlock) -> Result<Option<Credentials>> {
-        let secret = with_keyring(unlock, |kr| {
+    pub async fn load(service: &str, unlock: Unlock) -> Result<Option<Secret>> {
+        with_keyring(service, unlock, |kr| {
+            let service = service.to_owned();
             Box::pin(async move {
-                let items = kr.search_items(&attributes(service)).await?;
-                match items.first() {
-                    Some(item) => item.secret().await.map(Some),
-                    None => Ok(None),
+                let items = kr.search_items(&attributes(&service)).await?;
+                if items.len() > 1 && service.starts_with(super::SHARED_PREFIX) {
+                    return Ok(Err(secrets("ambiguous shared login")));
                 }
+                Ok(Ok(match items.first() {
+                    Some(item) => Some(item.secret().await?),
+                    None => None,
+                }))
             })
         })
-        .await?;
-        secret.map(|s| decode(&s)).transpose()
+        .await?
     }
 
-    pub async fn store(creds: &Credentials, unlock: Unlock) -> Result<()> {
-        let payload = encode(creds)?;
-        with_keyring(unlock, |kr| {
+    pub async fn store(service: &str, payload: Vec<u8>, unlock: Unlock) -> Result<()> {
+        with_keyring(service, unlock, |kr| {
+            let service = service.to_owned();
             let secret = payload.clone();
             Box::pin(async move {
-                kr.create_item("forskapd credentials", &attributes(SERVICE), secret, true)
-                    .await
-                    .map(drop)
+                kr.create_item(
+                    &format!("{service} credentials"),
+                    &attributes(&service),
+                    secret,
+                    true,
+                )
+                .await
+                .map(drop)
             })
         })
         .await
     }
 
-    pub async fn delete(service: &'static str, unlock: Unlock) -> Result<()> {
-        with_keyring(unlock, |kr| {
-            Box::pin(async move { kr.delete(&attributes(service)).await })
+    pub async fn delete(service: &str, unlock: Unlock) -> Result<()> {
+        with_keyring(service, unlock, |kr| {
+            let service = service.to_owned();
+            Box::pin(async move { kr.delete(&attributes(&service)).await })
         })
         .await
     }

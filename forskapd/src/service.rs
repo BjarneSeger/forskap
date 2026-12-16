@@ -24,8 +24,7 @@ use forskap_api::{
     CreateWorkItem_Args, DismissFailure_Args, GetActivity_Args, GetAssignedMergeRequests_Args,
     GetAssignedWorkItems_Args, GetDescriptionTemplates_Args, GetFailures_Args, GetHistory_Args,
     GetQueue_Args, GetStatus_Args, ListWorkItems_Args, PostTime_Args, RecordOpen_Args,
-    RetryFailure_Args, Search_Args, UnassignSelf_Args, VARLINK_INTERFACE_DESCRIPTION,
-    VarlinkInterface as _, WhoAmI_Args,
+    RetryFailure_Args, Search_Args, UnassignSelf_Args, VARLINK_INTERFACE_DESCRIPTION, WhoAmI_Args,
 };
 
 use crate::handlers::Handlers;
@@ -220,8 +219,30 @@ async fn handle_forskapd(
     params: Option<serde_json::Value>,
     handlers: &Handlers,
 ) -> varlink::Result<Option<Reply>> {
+    use forskap_api::VarlinkInterface as _;
+
     let mut call = AsyncCall::default();
     match method {
+        "org.thehoster.forskapd.ListPlugins" => {
+            let forskap_api::ListPlugins_Args {} = args!(method, params);
+            handlers.list_plugins(&mut call).await?;
+        }
+        "org.thehoster.forskapd.DescribePlugin" => {
+            let args: forskap_api::DescribePlugin_Args = args!(method, params);
+            handlers.describe_plugin(&mut call, args.plugin).await?;
+        }
+        "org.thehoster.forskapd.InvokePlugin" => {
+            let args: forskap_api::InvokePlugin_Args = args!(method, params);
+            handlers
+                .invoke_plugin(
+                    &mut call,
+                    args.plugin,
+                    args.command,
+                    args.arguments,
+                    args.options,
+                )
+                .await?;
+        }
         "org.thehoster.forskapd.GetHistory" => {
             let args: GetHistory_Args = args!(method, params);
             handlers
@@ -399,6 +420,32 @@ async fn handle_admin(
 
     let mut call = admin::AsyncCall::default();
     match method {
+        "org.thehoster.forskapd.admin.ManagePlugin" => {
+            let args: admin::ManagePlugin_Args = args!(method, params);
+            handlers
+                .manage_plugin(&mut call, args.action, args.plugin, args.options)
+                .await?;
+        }
+        "org.thehoster.forskapd.admin.ListPlugins" => {
+            let admin::ListPlugins_Args {} = args!(method, params);
+            handlers.list_plugins(&mut call).await?;
+        }
+        "org.thehoster.forskapd.admin.DescribePlugin" => {
+            let args: admin::DescribePlugin_Args = args!(method, params);
+            handlers.describe_plugin(&mut call, args.plugin).await?;
+        }
+        "org.thehoster.forskapd.admin.InvokePlugin" => {
+            let args: admin::InvokePlugin_Args = args!(method, params);
+            handlers
+                .invoke_plugin(
+                    &mut call,
+                    args.plugin,
+                    args.command,
+                    args.arguments,
+                    args.options,
+                )
+                .await?;
+        }
         "org.thehoster.forskapd.admin.ClearCache" => {
             let args: ClearCache_Args = args!(method, params);
             handlers
@@ -624,8 +671,7 @@ mod tests {
 
     const MOVED: [&str; 4] = ["ClearCache", "GetSyncJobs", "Login", "Logout"];
 
-    /// The methods that moved to the admin interface are gone from the main
-    /// one, and the admin one has none of the main one's.
+    /// Management stays on admin even when plugin command names are shared.
     #[tokio::test]
     async fn each_interface_answers_its_own_methods_only() {
         let (handlers, _dir) = crate::handlers::tests::dormant_handlers();
@@ -639,7 +685,7 @@ mod tests {
             );
             assert_eq!(reply.parameters.unwrap()["method"], method.as_str());
         };
-        for method in MOVED {
+        for method in MOVED.into_iter().chain(["ManagePlugin"]) {
             not_found(format!("{FORSKAPD}.{method}")).await;
             let declared = format!("method {method}(");
             assert!(
@@ -687,6 +733,14 @@ mod tests {
     async fn invalid_arguments_get_an_invalid_parameter_reply() {
         let (handlers, _dir) = crate::handlers::tests::dormant_handlers();
         for (method, params, names) in [
+            (
+                "InvokePlugin",
+                Some(serde_json::json!({
+                    "plugin": "demo", "command": ["list"], "arguments": {},
+                    "options": {"handler": "fetch"},
+                })),
+                r#""options.handler""#,
+            ),
             (
                 "Search",
                 Some(serde_json::json!({"query": "x", "options": {"kinds": ["boards"]}})),

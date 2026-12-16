@@ -5,13 +5,46 @@
 //! serves whatever was last synced — no fetch, effectively free.
 
 use anyhow::Result;
-use forskap_api::{Scope, SearchKind as WireKind, SearchOptions, VarlinkClientInterface};
+use forskap_api::admin::{self, VarlinkClientInterface as _};
+use forskap_api::{
+    Scope, Search_Reply, SearchKind as WireKind, SearchOptions, VarlinkClientInterface,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use crate::cli::{OutputFormat, SearchKind};
 use crate::cmd::project;
-use crate::friendly::friendly;
+use crate::friendly::{friendly, is_method_not_found};
 use crate::item::is_epic;
 use crate::{client, output, style};
+
+#[derive(Serialize, Deserialize)]
+struct Hit {
+    plugin: String,
+    resource: String,
+    title: String,
+}
+
+#[derive(Serialize)]
+struct Results {
+    #[serde(flatten)]
+    native: Search_Reply,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    plugins: Vec<Hit>,
+}
+
+async fn plugin_hits(admin: &admin::VarlinkClient, query: &str, limit: i64) -> Result<Vec<Hit>> {
+    let options = json!({"query": query, "limit": limit});
+    match admin
+        .manage_plugin("search".into(), String::new(), options)
+        .call()
+        .await
+    {
+        Ok(mut reply) => Ok(serde_json::from_value(reply.result["results"].take())?),
+        Err(e) if is_method_not_found(&e) => Ok(Vec::new()),
+        Err(e) => Err(friendly("Plugin search", e)),
+    }
+}
 
 pub async fn run(
     query: Vec<String>,
@@ -21,7 +54,7 @@ pub async fn run(
     groups: Vec<String>,
     format: OutputFormat,
 ) -> Result<()> {
-    let client = client::connect_default().await?;
+    let (client, admin) = client::connect_both().await?;
     let query = query.join(" ");
     let projects = match project {
         Some(p) => Some(vec![project::by_arg(&client, &p).await?]),
@@ -38,18 +71,37 @@ pub async fn run(
     };
     // No query → the daemon's "frequently opened" view (only items with opens).
     let frequent_only = query.trim().is_empty();
-    let reply = client
-        .search(query, Some(options))
-        .call()
-        .await
-        .map_err(|e| friendly("Search", e))?;
-
-    output::emit(format, &reply, |reply| {
+    let plugins = if !frequent_only && kinds.is_empty() && options.scope.is_none() {
+        plugin_hits(&admin, &query, limit.unwrap_or(50))
+            .await
+            .unwrap_or_else(|e| {
+                eprintln!("warning: {e}");
+                Vec::new()
+            })
+    } else {
+        Vec::new()
+    };
+    let native = match client.search(query, Some(options)).call().await {
+        Ok(reply) => reply,
+        Err(e) if !plugins.is_empty() => {
+            eprintln!("warning: {}", friendly("GitLab search", e));
+            Search_Reply {
+                work_items: vec![],
+                merge_requests: vec![],
+                projects: vec![],
+                groups: vec![],
+            }
+        }
+        Err(e) => return Err(friendly("Search", e)),
+    };
+    output::emit(format, &Results { native, plugins }, |results| {
+        let reply = &results.native;
         let (epics, issues): (Vec<_>, Vec<_>) = reply.work_items.iter().partition(|w| is_epic(w));
         if reply.work_items.is_empty()
             && reply.merge_requests.is_empty()
             && reply.projects.is_empty()
             && reply.groups.is_empty()
+            && results.plugins.is_empty()
         {
             return outln!(
                 "{}",
@@ -117,6 +169,12 @@ pub async fn run(
                     style::path(&g.full_path),
                     style::muted(&g.web_url)
                 )?;
+            }
+        }
+        if !results.plugins.is_empty() {
+            outln!("{}", style::heading("Plugins:"))?;
+            for hit in &results.plugins {
+                outln!("  {}/{}  {}", hit.plugin, hit.resource, hit.title)?;
             }
         }
         Ok(())

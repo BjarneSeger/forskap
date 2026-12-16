@@ -1,20 +1,15 @@
-//! `forskap queue` — the writes the daemon queued, and the ones it gave up.
-//!
-//! A write that hit a network error is queued and retried by the daemon. If
-//! GitLab later rejects it, or the retry window expires, the daemon moves it
-//! to a dead-letter store. This lists the writes still waiting, each with
-//! what it waits for, above those failures, and lets the user retry or
-//! dismiss the latter.
+//! Inspect and resolve GitLab writes and plugin actions.
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
+use forskap_api::plugin::{ActionState, QueuedAction};
 use forskap_api::{FailedTask, QueuedWrite, VarlinkClientInterface};
 use serde::Serialize;
 
-use crate::cli::{OutputFormat, QueueCommand, WatchArgs};
+use crate::cli::{OutputFormat, QueueCommand, QueueTarget, WatchArgs};
 use crate::cmd::sync::jobs::{failure, pause, span};
 use crate::friendly::{self, friendly};
-use crate::{client, output, refspec, style, watch};
+use crate::{client, output, provider, refspec, style, watch};
 
 /// The line a write command adds when the daemon queued its write instead
 /// of sending it.
@@ -24,26 +19,10 @@ pub const NOT_SENT: &str =
 pub async fn run(command: QueueCommand) -> Result<()> {
     match command {
         QueueCommand::List { output, watch } => list(output.output, watch).await,
-        QueueCommand::Retry { id } => {
-            let client = client::connect_default().await?;
-            client
-                .retry_failure(id)
-                .call()
-                .await
-                .map_err(|e| friendly("RetryFailure", e))?;
-            outln!("re-enqueued failed write {id}")?;
-            Ok(())
+        QueueCommand::Retry { target, confirm } => {
+            resolve(target, Resolution::Retry, confirm).await
         }
-        QueueCommand::Dismiss { id } => {
-            let client = client::connect_default().await?;
-            client
-                .dismiss_failure(id)
-                .call()
-                .await
-                .map_err(|e| friendly("DismissFailure", e))?;
-            outln!("dismissed failed write {id}")?;
-            Ok(())
-        }
+        QueueCommand::Dismiss(target) => resolve(target, Resolution::Dismiss, false).await,
         QueueCommand::Clear => {
             let client = client::connect_default().await?;
             client
@@ -51,10 +30,67 @@ pub async fn run(command: QueueCommand) -> Result<()> {
                 .call()
                 .await
                 .map_err(|e| friendly("ClearFailures", e))?;
-            outln!("cleared all failed writes")?;
+            outln!("cleared all failed GitLab writes")?;
             Ok(())
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum Resolution {
+    Retry,
+    Dismiss,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum QueueError {
+    #[error("expected a nonnegative GitLab write ID or a plugin action ID")]
+    InvalidId,
+    #[error("--confirm only applies to plugin actions. Use --plugin for numeric action IDs")]
+    UnexpectedConfirmation,
+}
+
+async fn resolve(target: QueueTarget, resolution: Resolution, confirm: bool) -> Result<()> {
+    let QueueTarget { id, plugin } = target;
+    if plugin.is_none() && id.bytes().all(|b| b.is_ascii_digit()) {
+        let id = id.parse::<i64>().map_err(|_| QueueError::InvalidId)?;
+        if confirm {
+            return Err(QueueError::UnexpectedConfirmation.into());
+        }
+        let client = client::connect_default().await?;
+        return match resolution {
+            Resolution::Retry => {
+                client
+                    .retry_failure(id)
+                    .call()
+                    .await
+                    .map_err(|e| friendly("RetryFailure", e))?;
+                outln!("re-enqueued failed write {id}")
+            }
+            Resolution::Dismiss => {
+                client
+                    .dismiss_failure(id)
+                    .call()
+                    .await
+                    .map_err(|e| friendly("DismissFailure", e))?;
+                outln!("dismissed failed write {id}")
+            }
+        };
+    }
+    let action = match resolution {
+        Resolution::Retry => "retry",
+        Resolution::Dismiss => "dismiss",
+    };
+    let admin = client::connect_admin().await?;
+    let options = serde_json::json!({"id": id, "confirm": confirm});
+    provider::manage(
+        &admin,
+        action,
+        plugin.as_deref().unwrap_or_default(),
+        options,
+    )
+    .await?;
+    outln!("{}: {action} succeeded", id.escape_debug())
 }
 
 async fn list(format: OutputFormat, watch: WatchArgs) -> Result<()> {
@@ -84,6 +120,8 @@ struct Listing {
     #[serde(skip_serializing_if = "Option::is_none")]
     paused_until: Option<i64>,
     failures: Vec<FailedTask>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    plugins: Vec<QueuedAction>,
 }
 
 struct Listed {
@@ -95,7 +133,7 @@ struct Listed {
 
 // Connects per call: a watch has to find a restarted daemon again.
 async fn fetch() -> Result<Listed> {
-    let client = client::connect_default().await?;
+    let (client, admin) = client::connect_both().await?;
     let (queued, paused_until) = match client.get_queue().call().await {
         Ok(reply) => (Some(reply.writes), reply.paused_until),
         // A daemon before 1.3 lists only what failed.
@@ -122,6 +160,7 @@ async fn fetch() -> Result<Listed> {
         queued,
         paused_until,
         failures,
+        plugins: provider::queue(&admin, "").await?.items,
     };
     Ok(Listed {
         listing,
@@ -129,9 +168,61 @@ async fn fetch() -> Result<Listed> {
     })
 }
 
-/// The waiting writes above the failed ones. With nothing waiting it is
-/// the failures alone, as a daemon too old to list the queue gets them.
 fn render(listing: &Listing, no_session: Option<&str>, now: i64) -> String {
+    if listing.plugins.is_empty() {
+        return gitlab(listing, no_session, now);
+    }
+    let mut out = String::new();
+    if listing.queued.as_ref().is_some_and(|q| !q.is_empty()) || !listing.failures.is_empty() {
+        out = gitlab(listing, no_session, now);
+        out.push('\n');
+    }
+    out.push_str(&format!("{}\n", style::heading("plugin actions")));
+    for action in &listing.plugins {
+        out.push_str(&action_line(action));
+        out.push('\n');
+    }
+    if listing
+        .plugins
+        .iter()
+        .any(|a| matches!(a.state, ActionState::Failed | ActionState::Uncertain))
+    {
+        out.push_str(
+            "\nRetry with `forskap queue retry <id>` or drop with `forskap queue dismiss <id>`.\n",
+        );
+    }
+    if listing
+        .plugins
+        .iter()
+        .any(|a| a.state == ActionState::Uncertain)
+    {
+        out.push_str("An uncertain action may already have succeeded. Check before retrying with --confirm.\n");
+    }
+    out
+}
+
+pub(super) fn action_line(action: &QueuedAction) -> String {
+    let state = match action.state {
+        ActionState::Pending => style::muted("pending"),
+        ActionState::Failed => style::error("failed"),
+        ActionState::Suspended => style::warning("suspended"),
+        ActionState::Uncertain => style::warning("uncertain"),
+    };
+    let mut line = format!(
+        "[{}] {} {}  —  {state}  (submitted {}, attempts {})",
+        action.id.escape_debug(),
+        action.plugin,
+        action.command.join(" "),
+        action.submitted_at,
+        action.attempts
+    );
+    if let Some(error) = &action.error {
+        line.push_str(&format!("  {}", error.escape_debug()));
+    }
+    line
+}
+
+fn gitlab(listing: &Listing, no_session: Option<&str>, now: i64) -> String {
     let queued = listing.queued.as_deref().unwrap_or_default();
     if queued.is_empty() {
         if listing.failures.is_empty() {
@@ -228,7 +319,7 @@ fn failed(failures: &[FailedTask]) -> String {
         ));
     }
     let hint = "retry with `forskap queue retry <id>`, drop with `forskap queue dismiss <id>`, \
-                or `forskap queue clear`";
+                or clear failed GitLab writes with `forskap queue clear`";
     out.push_str(&format!("\n{}\n", style::muted(hint)));
     out
 }
@@ -279,6 +370,7 @@ mod tests {
             queued,
             paused_until: None,
             failures,
+            plugins: Vec::new(),
         }
     }
 
@@ -352,7 +444,7 @@ queued
 failed
 [3] post_time !42 (1h)  —  403 Forbidden  (2027-01-15T08:00:00+00:00)
 
-retry with `forskap queue retry <id>`, drop with `forskap queue dismiss <id>`, or `forskap queue clear`
+retry with `forskap queue retry <id>`, drop with `forskap queue dismiss <id>`, or clear failed GitLab writes with `forskap queue clear`
 "
         );
     }

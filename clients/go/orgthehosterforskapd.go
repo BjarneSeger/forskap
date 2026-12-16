@@ -211,6 +211,74 @@ type TokenRotation struct {
 	Unsaved    *bool   `json:"unsaved,omitempty"`
 }
 
+// An enabled command namespace. Since 1.4.
+type PluginSummary struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+	About   string `json:"about"`
+}
+
+// Use name as the arguments key. A nonempty long with an empty value
+// denotes a boolean flag. All other arguments take strings.
+type PluginArgument struct {
+	Name        string   `json:"name"`
+	Long        string   `json:"long"`
+	Help        string   `json:"help"`
+	Value       string   `json:"value"`
+	Default     *string  `json:"default,omitempty"`
+	Required    bool     `json:"required"`
+	Conflicts   string   `json:"conflicts"`
+	Suggestions []string `json:"suggestions"`
+	Completion  string   `json:"completion"`
+}
+
+// Record types for commands that return cached data directly.
+type PluginResource struct {
+	Name   string            `json:"name"`
+	Fields map[string]string `json:"fields"`
+}
+
+// A named result of a direct read. An empty field selects the whole record.
+type PluginInput struct {
+	Name     string `json:"name"`
+	Resource string `json:"resource"`
+	Single   bool   `json:"single"`
+	Field    string `json:"field"`
+}
+
+// Whether the caller can submit this action offline.
+type PluginAction struct {
+	Queue bool `json:"queue"`
+}
+
+type PluginCommand struct {
+	Path           []string          `json:"path"`
+	About          string            `json:"about"`
+	Schema_version int64             `json:"schema_version"`
+	Arguments      []PluginArgument  `json:"arguments"`
+	Result         map[string]string `json:"result"`
+	Inputs         []PluginInput     `json:"inputs"`
+	Range_arg      string            `json:"range_arg"`
+	Widgets        []json.RawMessage `json:"widgets"`
+	Action         *PluginAction     `json:"action,omitempty"`
+}
+
+type PluginDescriptor struct {
+	Name      string           `json:"name"`
+	Version   string           `json:"version"`
+	About     string           `json:"about"`
+	Commands  []PluginCommand  `json:"commands"`
+	Resources []PluginResource `json:"resources"`
+}
+
+type PluginInvokeOptions struct {
+	Revision *string `json:"revision,omitempty"`
+	Offline  *bool   `json:"offline,omitempty"`
+	Refresh  *bool   `json:"refresh,omitempty"`
+}
+
+type PluginErrorCode string
+
 // The call fits the interface, but an argument's value is not acceptable (a
 // number that isn't positive, a malformed duration, a blank title, …): nothing
 // was sent to GitLab or stored. argument names it, a nested value by its path
@@ -289,6 +357,18 @@ func (e NotAuthenticated) Error() string {
 	return s
 }
 
+// Branch on code. The message is for display.
+type PluginError struct {
+	Code    PluginErrorCode `json:"code"`
+	Message string          `json:"message"`
+}
+
+func (e PluginError) Error() string {
+	s := "org.thehoster.forskapd.PluginError"
+	s += fmt.Sprintf("(Code: %v, Message: %v)", e.Code, e.Message)
+	return s
+}
+
 func Dispatch_Error(err error) error {
 	if e, ok := err.(*varlink.Error); ok {
 		switch e.Name {
@@ -353,6 +433,17 @@ func Dispatch_Error(err error) error {
 				return e
 			}
 			var param NotAuthenticated
+			err := json.Unmarshal(*errorRawParameters, &param)
+			if err != nil {
+				return e
+			}
+			return &param
+		case "org.thehoster.forskapd.PluginError":
+			errorRawParameters := e.Parameters.(*json.RawMessage)
+			if errorRawParameters == nil {
+				return e
+			}
+			var param PluginError
 			err := json.Unmarshal(*errorRawParameters, &param)
 			if err != nil {
 				return e
@@ -1651,6 +1742,199 @@ func (m WhoAmI_methods) Upgrade(ctx context.Context, c *varlink.Connection) (fun
 	}, nil
 }
 
+// Enabled namespaces only. Since 1.4.
+type ListPlugins_methods struct{}
+
+func ListPlugins() ListPlugins_methods { return ListPlugins_methods{} }
+
+func (m ListPlugins_methods) Call(ctx context.Context, c *varlink.Connection) (plugins_out_ []PluginSummary, err_ error) {
+	receive, err_ := m.Send(ctx, c, 0)
+	if err_ != nil {
+		return
+	}
+	plugins_out_, _, err_ = receive(ctx)
+	return
+}
+
+func (m ListPlugins_methods) Send(ctx context.Context, c *varlink.Connection, flags uint64) (func(ctx context.Context) ([]PluginSummary, uint64, error), error) {
+	receive, err := c.Send(ctx, "org.thehoster.forskapd.ListPlugins", nil, flags)
+	if err != nil {
+		return nil, err
+	}
+	return func(context.Context) (plugins_out_ []PluginSummary, flags uint64, err error) {
+		var out struct {
+			Plugins []PluginSummary `json:"plugins"`
+		}
+		flags, err = receive(ctx, &out)
+		if err != nil {
+			err = Dispatch_Error(err)
+			return
+		}
+		plugins_out_ = []PluginSummary(out.Plugins)
+		return
+	}, nil
+}
+
+func (m ListPlugins_methods) Upgrade(ctx context.Context, c *varlink.Connection) (func(ctx context.Context) (plugins_out_ []PluginSummary, flags uint64, conn varlink.ReadWriterContext, err_ error), error) {
+	receive, err := c.Upgrade(ctx, "org.thehoster.forskapd.ListPlugins", nil)
+	if err != nil {
+		return nil, err
+	}
+	return func(context.Context) (plugins_out_ []PluginSummary, flags uint64, conn varlink.ReadWriterContext, err error) {
+		var out struct {
+			Plugins []PluginSummary `json:"plugins"`
+		}
+		flags, conn, err = receive(ctx, &out)
+		if err != nil {
+			err = Dispatch_Error(err)
+			return
+		}
+		plugins_out_ = []PluginSummary(out.Plugins)
+		return
+	}, nil
+}
+
+// The public command tree and an opaque revision. Since 1.4.
+type DescribePlugin_methods struct{}
+
+func DescribePlugin() DescribePlugin_methods { return DescribePlugin_methods{} }
+
+func (m DescribePlugin_methods) Call(ctx context.Context, c *varlink.Connection, plugin_in_ string) (descriptor_out_ PluginDescriptor, revision_out_ string, err_ error) {
+	receive, err_ := m.Send(ctx, c, 0, plugin_in_)
+	if err_ != nil {
+		return
+	}
+	descriptor_out_, revision_out_, _, err_ = receive(ctx)
+	return
+}
+
+func (m DescribePlugin_methods) Send(ctx context.Context, c *varlink.Connection, flags uint64, plugin_in_ string) (func(ctx context.Context) (PluginDescriptor, string, uint64, error), error) {
+	var in struct {
+		Plugin string `json:"plugin"`
+	}
+	in.Plugin = plugin_in_
+	receive, err := c.Send(ctx, "org.thehoster.forskapd.DescribePlugin", in, flags)
+	if err != nil {
+		return nil, err
+	}
+	return func(context.Context) (descriptor_out_ PluginDescriptor, revision_out_ string, flags uint64, err error) {
+		var out struct {
+			Descriptor PluginDescriptor `json:"descriptor"`
+			Revision   string           `json:"revision"`
+		}
+		flags, err = receive(ctx, &out)
+		if err != nil {
+			err = Dispatch_Error(err)
+			return
+		}
+		descriptor_out_ = out.Descriptor
+		revision_out_ = out.Revision
+		return
+	}, nil
+}
+
+func (m DescribePlugin_methods) Upgrade(ctx context.Context, c *varlink.Connection, plugin_in_ string) (func(ctx context.Context) (descriptor_out_ PluginDescriptor, revision_out_ string, flags uint64, conn varlink.ReadWriterContext, err_ error), error) {
+	var in struct {
+		Plugin string `json:"plugin"`
+	}
+	in.Plugin = plugin_in_
+	receive, err := c.Upgrade(ctx, "org.thehoster.forskapd.DescribePlugin", in)
+	if err != nil {
+		return nil, err
+	}
+	return func(context.Context) (descriptor_out_ PluginDescriptor, revision_out_ string, flags uint64, conn varlink.ReadWriterContext, err error) {
+		var out struct {
+			Descriptor PluginDescriptor `json:"descriptor"`
+			Revision   string           `json:"revision"`
+		}
+		flags, conn, err = receive(ctx, &out)
+		if err != nil {
+			err = Dispatch_Error(err)
+			return
+		}
+		descriptor_out_ = out.Descriptor
+		revision_out_ = out.Revision
+		return
+	}, nil
+}
+
+// Pass a command path without its namespace. A queued write returns
+// {"queued":true,"id":"..."} in result. Since 1.4.
+type InvokePlugin_methods struct{}
+
+func InvokePlugin() InvokePlugin_methods { return InvokePlugin_methods{} }
+
+func (m InvokePlugin_methods) Call(ctx context.Context, c *varlink.Connection, plugin_in_ string, command_in_ []string, arguments_in_ json.RawMessage, options_in_ *PluginInvokeOptions) (result_out_ json.RawMessage, warnings_out_ []string, err_ error) {
+	receive, err_ := m.Send(ctx, c, 0, plugin_in_, command_in_, arguments_in_, options_in_)
+	if err_ != nil {
+		return
+	}
+	result_out_, warnings_out_, _, err_ = receive(ctx)
+	return
+}
+
+func (m InvokePlugin_methods) Send(ctx context.Context, c *varlink.Connection, flags uint64, plugin_in_ string, command_in_ []string, arguments_in_ json.RawMessage, options_in_ *PluginInvokeOptions) (func(ctx context.Context) (json.RawMessage, []string, uint64, error), error) {
+	var in struct {
+		Plugin    string               `json:"plugin"`
+		Command   []string             `json:"command"`
+		Arguments json.RawMessage      `json:"arguments"`
+		Options   *PluginInvokeOptions `json:"options,omitempty"`
+	}
+	in.Plugin = plugin_in_
+	in.Command = []string(command_in_)
+	in.Arguments = arguments_in_
+	in.Options = options_in_
+	receive, err := c.Send(ctx, "org.thehoster.forskapd.InvokePlugin", in, flags)
+	if err != nil {
+		return nil, err
+	}
+	return func(context.Context) (result_out_ json.RawMessage, warnings_out_ []string, flags uint64, err error) {
+		var out struct {
+			Result   json.RawMessage `json:"result"`
+			Warnings []string        `json:"warnings"`
+		}
+		flags, err = receive(ctx, &out)
+		if err != nil {
+			err = Dispatch_Error(err)
+			return
+		}
+		result_out_ = out.Result
+		warnings_out_ = []string(out.Warnings)
+		return
+	}, nil
+}
+
+func (m InvokePlugin_methods) Upgrade(ctx context.Context, c *varlink.Connection, plugin_in_ string, command_in_ []string, arguments_in_ json.RawMessage, options_in_ *PluginInvokeOptions) (func(ctx context.Context) (result_out_ json.RawMessage, warnings_out_ []string, flags uint64, conn varlink.ReadWriterContext, err_ error), error) {
+	var in struct {
+		Plugin    string               `json:"plugin"`
+		Command   []string             `json:"command"`
+		Arguments json.RawMessage      `json:"arguments"`
+		Options   *PluginInvokeOptions `json:"options,omitempty"`
+	}
+	in.Plugin = plugin_in_
+	in.Command = []string(command_in_)
+	in.Arguments = arguments_in_
+	in.Options = options_in_
+	receive, err := c.Upgrade(ctx, "org.thehoster.forskapd.InvokePlugin", in)
+	if err != nil {
+		return nil, err
+	}
+	return func(context.Context) (result_out_ json.RawMessage, warnings_out_ []string, flags uint64, conn varlink.ReadWriterContext, err error) {
+		var out struct {
+			Result   json.RawMessage `json:"result"`
+			Warnings []string        `json:"warnings"`
+		}
+		flags, conn, err = receive(ctx, &out)
+		if err != nil {
+			err = Dispatch_Error(err)
+			return
+		}
+		result_out_ = out.Result
+		warnings_out_ = []string(out.Warnings)
+		return
+	}, nil
+}
+
 // Generated service interface with all methods
 
 type orgthehosterforskapdInterface interface {
@@ -1674,6 +1958,9 @@ type orgthehosterforskapdInterface interface {
 	ClearFailures(ctx context.Context, c VarlinkCall) error
 	GetStatus(ctx context.Context, c VarlinkCall) error
 	WhoAmI(ctx context.Context, c VarlinkCall) error
+	ListPlugins(ctx context.Context, c VarlinkCall) error
+	DescribePlugin(ctx context.Context, c VarlinkCall, plugin_ string) error
+	InvokePlugin(ctx context.Context, c VarlinkCall, plugin_ string, command_ []string, arguments_ json.RawMessage, options_ *PluginInvokeOptions) error
 }
 
 // Generated service object with all methods
@@ -1734,6 +2021,14 @@ func (c *VarlinkCall) ReplyNotAuthenticated(ctx context.Context, reason_ *NotAut
 	out.Detail = detail_
 	out.Retrying = retrying_
 	return c.ReplyError(ctx, "org.thehoster.forskapd.NotAuthenticated", &out)
+}
+
+// Branch on code. The message is for display.
+func (c *VarlinkCall) ReplyPluginError(ctx context.Context, code_ PluginErrorCode, message_ string) error {
+	var out PluginError
+	out.Code = code_
+	out.Message = message_
+	return c.ReplyError(ctx, "org.thehoster.forskapd.PluginError", &out)
 }
 
 // Generated reply methods for all varlink methods
@@ -1918,6 +2213,34 @@ func (c *VarlinkCall) ReplyWhoAmI(ctx context.Context, host_ string, user_id_ in
 	return c.Reply(ctx, &out)
 }
 
+func (c *VarlinkCall) ReplyListPlugins(ctx context.Context, plugins_ []PluginSummary) error {
+	var out struct {
+		Plugins []PluginSummary `json:"plugins"`
+	}
+	out.Plugins = []PluginSummary(plugins_)
+	return c.Reply(ctx, &out)
+}
+
+func (c *VarlinkCall) ReplyDescribePlugin(ctx context.Context, descriptor_ PluginDescriptor, revision_ string) error {
+	var out struct {
+		Descriptor PluginDescriptor `json:"descriptor"`
+		Revision   string           `json:"revision"`
+	}
+	out.Descriptor = descriptor_
+	out.Revision = revision_
+	return c.Reply(ctx, &out)
+}
+
+func (c *VarlinkCall) ReplyInvokePlugin(ctx context.Context, result_ json.RawMessage, warnings_ []string) error {
+	var out struct {
+		Result   json.RawMessage `json:"result"`
+		Warnings []string        `json:"warnings"`
+	}
+	out.Result = result_
+	out.Warnings = []string(warnings_)
+	return c.Reply(ctx, &out)
+}
+
 // Generated dummy implementations for all varlink methods
 
 // Open issues assigned to the user, optionally only those in the scope.
@@ -2036,6 +2359,22 @@ func (s *VarlinkInterface) GetStatus(ctx context.Context, c VarlinkCall) error {
 // the rotation is at.
 func (s *VarlinkInterface) WhoAmI(ctx context.Context, c VarlinkCall) error {
 	return c.ReplyMethodNotImplemented(ctx, "org.thehoster.forskapd.WhoAmI")
+}
+
+// Enabled namespaces only. Since 1.4.
+func (s *VarlinkInterface) ListPlugins(ctx context.Context, c VarlinkCall) error {
+	return c.ReplyMethodNotImplemented(ctx, "org.thehoster.forskapd.ListPlugins")
+}
+
+// The public command tree and an opaque revision. Since 1.4.
+func (s *VarlinkInterface) DescribePlugin(ctx context.Context, c VarlinkCall, plugin_ string) error {
+	return c.ReplyMethodNotImplemented(ctx, "org.thehoster.forskapd.DescribePlugin")
+}
+
+// Pass a command path without its namespace. A queued write returns
+// {"queued":true,"id":"..."} in result. Since 1.4.
+func (s *VarlinkInterface) InvokePlugin(ctx context.Context, c VarlinkCall, plugin_ string, command_ []string, arguments_ json.RawMessage, options_ *PluginInvokeOptions) error {
+	return c.ReplyMethodNotImplemented(ctx, "org.thehoster.forskapd.InvokePlugin")
 }
 
 // Generated method call dispatcher
@@ -2222,6 +2561,32 @@ func (s *VarlinkInterface) VarlinkDispatch(ctx context.Context, call varlink.Cal
 
 	case "WhoAmI":
 		return s.orgthehosterforskapdInterface.WhoAmI(ctx, VarlinkCall{call})
+
+	case "ListPlugins":
+		return s.orgthehosterforskapdInterface.ListPlugins(ctx, VarlinkCall{call})
+
+	case "DescribePlugin":
+		var in struct {
+			Plugin string `json:"plugin"`
+		}
+		err := call.GetParameters(&in)
+		if err != nil {
+			return call.ReplyInvalidParameter(ctx, "parameters")
+		}
+		return s.orgthehosterforskapdInterface.DescribePlugin(ctx, VarlinkCall{call}, in.Plugin)
+
+	case "InvokePlugin":
+		var in struct {
+			Plugin    string               `json:"plugin"`
+			Command   []string             `json:"command"`
+			Arguments json.RawMessage      `json:"arguments"`
+			Options   *PluginInvokeOptions `json:"options,omitempty"`
+		}
+		err := call.GetParameters(&in)
+		if err != nil {
+			return call.ReplyInvalidParameter(ctx, "parameters")
+		}
+		return s.orgthehosterforskapdInterface.InvokePlugin(ctx, VarlinkCall{call}, in.Plugin, []string(in.Command), in.Arguments, in.Options)
 
 	default:
 		return call.ReplyMethodNotFound(ctx, methodname)
@@ -2680,6 +3045,100 @@ type TokenRotation (
 # The connected host and user, when the token expires and, since 1.3, what
 # the rotation is at.
 method WhoAmI() -> (host: string, user_id: int, username: string, token_expires_at: ?int, token_rotates: bool, rotation: ?TokenRotation)
+
+# An enabled command namespace. Since 1.4.
+type PluginSummary (name: string, version: string, about: string)
+
+# Use name as the arguments key. A nonempty long with an empty value
+# denotes a boolean flag. All other arguments take strings.
+type PluginArgument (
+  name: string,
+  long: string,
+  help: string,
+  value: string,
+  default: ?string,
+  required: bool,
+  conflicts: string,
+  suggestions: []string,
+  completion: string
+)
+
+# Record types for commands that return cached data directly.
+type PluginResource (name: string, fields: [string]string)
+
+# A named result of a direct read. An empty field selects the whole record.
+type PluginInput (name: string, resource: string, single: bool, field: string)
+
+# Whether the caller can submit this action offline.
+type PluginAction (queue: bool)
+
+type PluginCommand (
+  path: []string,
+  about: string,
+  # Version of this path's arguments and result, independent of the host ABI.
+  schema_version: int,
+  arguments: []PluginArgument,
+  # Field types of the immediate result. Direct reads use inputs instead.
+  result: [string]string,
+  inputs: []PluginInput,
+  range_arg: string,
+  # Optional presentation instructions for the structured result.
+  widgets: []object,
+  # Present only for writes.
+  action: ?PluginAction
+)
+
+type PluginDescriptor (
+  name: string,
+  version: string,
+  about: string,
+  commands: []PluginCommand,
+  resources: []PluginResource
+)
+
+type PluginInvokeOptions (
+  # Pass DescribePlugin's revision to reject a changed descriptor.
+  revision: ?string,
+  # Require cached coverage or queue an eligible write.
+  offline: ?bool,
+  # Explicitly refresh cached inputs. Incompatible with offline.
+  refresh: ?bool
+)
+
+type PluginErrorCode (
+  unknown_plugin,
+  plugin_disabled,
+  unknown_command,
+  invalid_arguments,
+  stale_descriptor,
+  invalid_configuration,
+  login_required,
+  keychain_locked,
+  keychain_unavailable,
+  account_mismatch,
+  permission_denied,
+  missing_coverage,
+  sync_failed,
+  superseded,
+  invalid_output,
+  limit_exceeded,
+  timed_out,
+  execution_failed,
+  internal
+)
+
+# Branch on code. The message is for display.
+error PluginError(code: PluginErrorCode, message: string)
+
+# Enabled namespaces only. Since 1.4.
+method ListPlugins() -> (plugins: []PluginSummary)
+
+# The public command tree and an opaque revision. Since 1.4.
+method DescribePlugin(plugin: string) -> (descriptor: PluginDescriptor, revision: string)
+
+# Pass a command path without its namespace. A queued write returns
+# {"queued":true,"id":"..."} in result. Since 1.4.
+method InvokePlugin(plugin: string, command: []string, arguments: object, options: ?PluginInvokeOptions) -> (result: object, warnings: []string)
 `
 }
 

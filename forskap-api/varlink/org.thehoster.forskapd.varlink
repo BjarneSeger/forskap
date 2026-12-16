@@ -441,3 +441,97 @@ type TokenRotation (
 # The connected host and user, when the token expires and, since 1.3, what
 # the rotation is at.
 method WhoAmI() -> (host: string, user_id: int, username: string, token_expires_at: ?int, token_rotates: bool, rotation: ?TokenRotation)
+
+# An enabled command namespace. Since 1.4.
+type PluginSummary (name: string, version: string, about: string)
+
+# Use name as the arguments key. A nonempty long with an empty value
+# denotes a boolean flag. All other arguments take strings.
+type PluginArgument (
+  name: string,
+  long: string,
+  help: string,
+  value: string,
+  default: ?string,
+  required: bool,
+  conflicts: string,
+  suggestions: []string,
+  completion: string
+)
+
+# Record types for commands that return cached data directly.
+type PluginResource (name: string, fields: [string]string)
+
+# A named result of a direct read. An empty field selects the whole record.
+type PluginInput (name: string, resource: string, single: bool, field: string)
+
+# Whether the caller can submit this action offline.
+type PluginAction (queue: bool)
+
+type PluginCommand (
+  path: []string,
+  about: string,
+  # Version of this path's arguments and result, independent of the host ABI.
+  schema_version: int,
+  arguments: []PluginArgument,
+  # Field types of the immediate result. Direct reads use inputs instead.
+  result: [string]string,
+  inputs: []PluginInput,
+  range_arg: string,
+  # Optional presentation instructions for the structured result.
+  widgets: []object,
+  # Present only for writes.
+  action: ?PluginAction
+)
+
+type PluginDescriptor (
+  name: string,
+  version: string,
+  about: string,
+  commands: []PluginCommand,
+  resources: []PluginResource
+)
+
+type PluginInvokeOptions (
+  # Pass DescribePlugin's revision to reject a changed descriptor.
+  revision: ?string,
+  # Require cached coverage or queue an eligible write.
+  offline: ?bool,
+  # Explicitly refresh cached inputs. Incompatible with offline.
+  refresh: ?bool
+)
+
+type PluginErrorCode (
+  unknown_plugin,
+  plugin_disabled,
+  unknown_command,
+  invalid_arguments,
+  stale_descriptor,
+  invalid_configuration,
+  login_required,
+  keychain_locked,
+  keychain_unavailable,
+  account_mismatch,
+  permission_denied,
+  missing_coverage,
+  sync_failed,
+  superseded,
+  invalid_output,
+  limit_exceeded,
+  timed_out,
+  execution_failed,
+  internal
+)
+
+# Branch on code. The message is for display.
+error PluginError(code: PluginErrorCode, message: string)
+
+# Enabled namespaces only. Since 1.4.
+method ListPlugins() -> (plugins: []PluginSummary)
+
+# The public command tree and an opaque revision. Since 1.4.
+method DescribePlugin(plugin: string) -> (descriptor: PluginDescriptor, revision: string)
+
+# Pass a command path without its namespace. A queued write returns
+# {"queued":true,"id":"..."} in result. Since 1.4.
+method InvokePlugin(plugin: string, command: []string, arguments: object, options: ?PluginInvokeOptions) -> (result: object, warnings: []string)

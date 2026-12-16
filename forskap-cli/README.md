@@ -1,5 +1,5 @@
 # forskap-cli
-A CLI for GitLab, served from the cache of `forskapd`.
+A CLI for GitLab and installed plugins, served from the cache of `forskapd`.
 
 Besides issues, merge requests and search, forskap integrates time tracking into your
 workflow by regularly asking you what you worked on, in the terminal.
@@ -36,6 +36,72 @@ to get the snippet to add to your respective shellrc. After that, you will be as
 after 30 minutes when the next cli prompt should appear what you are working on, 
 with a list of assigned issues.
 
+### Local plugins (experimental v0)
+
+From the repository root, build the [example plugin](../plugins/example/internal/example/plugin.go)
+with upstream Go. Build and file inspection work without `forskapd`.
+
+**Build trusted sources only.** The CLI runs the Go program natively with
+your permissions to get its manifest, including any package initialization.
+It then compiles for `wasip1/wasm` and embeds the validated manifest.
+
+```sh
+(cd plugins/example && forskap plugin build . -o /tmp/example.wasm)
+forskap plugin inspect /tmp/example.wasm
+```
+
+If you already have a raw WASI command exporting `_start()` and `memory`,
+package it with a plain v0 manifest. The [Go SDK](../sdk/go/README.md)
+returns one from `p.Describe()`. The `inspect -o json` report wraps the
+manifest in `descriptor` alongside the artifact's `revision`. Packaging and
+file inspection execute no plugin code and need neither Go nor a daemon.
+
+```sh
+forskap plugin package raw.wasm --manifest manifest.json -o /tmp/example.wasm
+forskap plugin inspect /tmp/example.wasm -o json
+```
+
+Build defaults to the current Go package. Both commands that produce Wasm
+default to `NAME.wasm` in the current directory and refuse to overwrite it
+unless you specify `-o FILE`.
+
+Start `forskapd` to install, inspect by name and use the plugin.
+
+```sh
+forskap plugin install /tmp/example.wasm
+forskap plugin list
+forskap plugin inspect example -o json
+forskap example --help
+forskap example list
+```
+
+Installation shows the digest, network origins and credential fields,
+including the previous grants on replacement. Review any
+[state compatibility changes](../docs/plugins/distribution.md#state-compatibility)
+before confirming. With `--yes`, incompatible data stays isolated and old
+writes stay suspended. You may need to log in again. Use this flag only
+for trusted artifacts and grants. Enabled commands appear in help and
+completion immediately.
+
+The example needs no credentials. For plugins that do, use
+`forskap auth login NAME` to enter the declared credentials. For scripts,
+`forskap auth login NAME --credentials-stdin` reads one JSON object keyed by
+credential name from stdin. The daemon stores credentials in the OS keychain.
+Use `forskap auth logout NAME` to clear them. Omitting the plugin selects GitLab.
+
+- `forskap plugin disable example` suspends the plugin. Resume with
+  `forskap plugin enable example`.
+- `forskap plugin update example` reviews the configured file or OCI
+  artifact. `forskap plugin rollback example` restores the previous build.
+  See [distribution](../docs/plugins/distribution.md) for automatic updates.
+- `forskap plugin remove example` asks separately about deleting cached
+  data, credentials and queued actions. With `--yes`, it keeps data and
+  credentials unless you specify `--purge` or `--credentials`. If actions
+  remain, also specify `--queue keep` or `--queue discard`.
+- `forskap sync jobs` and `forskap status` show plugin jobs and failures in
+  text mode. Unfiltered `forskap search QUERY` includes matching plugin
+  records. JSON and YAML add a `plugins` array only when there are hits.
+
 ### Completions
 Out of the box, completions are installed for fish, zsh, bash and nushell
 (0.108 or newer). They are dynamic: the shell asks `forskap` on every Tab, so
@@ -44,7 +110,8 @@ merge request numbers (the item you last logged time on, then your assigned
 ones, then the ones you opened before), epic numbers (the ones you opened
 before), and project and group paths for `--project` and `--group`. fish, zsh
 and nushell show the title and project or group next to each number; bash only
-the numbers. Without a running daemon you still get the commands and flags.
+the numbers. Plugins can suggest values and complete fields from their cache.
+Without a running daemon you still get built-in commands and flags.
 
 If you didn't install the package, register them from your shell's rc file:
 

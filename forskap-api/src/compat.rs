@@ -8,7 +8,7 @@ use std::fs;
 
 use varlink_parser::{IDL, VStruct, VStructOrEnum, VType, VTypeExt};
 
-use super::{API_VERSION, VARLINK_INTERFACE_DESCRIPTION, major_minor};
+use super::{API_VERSION, VARLINK_INTERFACE_DESCRIPTION};
 
 const SNAPSHOTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/varlink/snapshots");
 
@@ -27,8 +27,8 @@ fn snapshots() -> Snapshots {
         let version = name
             .strip_prefix("org.thehoster.forskapd-")
             .and_then(|n| n.strip_suffix(".varlink"))
-            .and_then(|v| v.split_once('.'))
-            .and_then(|(major, minor)| Some((major.parse().ok()?, minor.parse().ok()?)))
+            .and_then(|v| semver::Version::parse(&format!("{v}.0")).ok())
+            .map(|v| (v.major, v.minor))
             .filter(|&version| snapshot_name(version) == name)
             .unwrap_or_else(|| {
                 panic!(
@@ -41,13 +41,18 @@ fn snapshots() -> Snapshots {
     found
 }
 
+fn snapshot_version() -> (u64, u64) {
+    let v = semver::Version::parse(API_VERSION).unwrap();
+    (v.major, v.minor)
+}
+
 fn parse(idl: &str) -> IDL<'_> {
     IDL::try_from(idl).unwrap_or_else(|e| panic!("{e}"))
 }
 
 #[test]
 fn the_definition_is_the_snapshot_of_its_version() {
-    let version = major_minor(API_VERSION).unwrap();
+    let version = snapshot_version();
     let unlike = unlike_snapshot(version, &parse(VARLINK_INTERFACE_DESCRIPTION), &snapshots());
     assert!(
         unlike.is_empty(),
@@ -59,7 +64,7 @@ fn the_definition_is_the_snapshot_of_its_version() {
 
 #[test]
 fn the_definition_breaks_no_snapshot_of_its_major_version() {
-    let version = major_minor(API_VERSION).unwrap();
+    let version = snapshot_version();
     let breaks = breaking(version, &parse(VARLINK_INTERFACE_DESCRIPTION), &snapshots());
     assert!(
         breaks.is_empty(),

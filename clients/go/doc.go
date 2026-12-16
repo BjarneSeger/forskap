@@ -37,7 +37,7 @@
 //	}
 //
 // Errors returned by the daemon surface as *InvalidArgument, *NotFound,
-// *GitlabError, *GitlabUnavailable, *Internal or *NotAuthenticated; match
+// *GitlabError, *GitlabUnavailable, *Internal, *PluginError or *NotAuthenticated; match
 // them with errors.As. Optional parameters are pointers, where nil omits the
 // field on the wire.
 //

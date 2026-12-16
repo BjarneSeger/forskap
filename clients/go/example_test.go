@@ -19,7 +19,7 @@ func Example() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 
 	issues, err := c.GetAssignedWorkItems(ctx, nil)
 	if err != nil {
@@ -83,7 +83,7 @@ func ExampleClient_CreateWorkItem() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 
 	labels := []string{"bug"}
 	created, err := c.CreateWorkItem(ctx, 42, forskap.NewWorkItem{Title: "Fix the login", Labels: &labels})

@@ -79,6 +79,18 @@ pub struct Config {
     /// Automatic rotation of the GitLab token before it expires.
     #[config(nested)]
     pub auth: AuthConfig,
+
+    /// Plugin overrides by namespace. For example, [plugins.example.sync.items]
+    /// accepts interval_secs, stale_after_secs, retention_secs and window_days.
+    /// Use [plugins.example.settings] for the plugin's typed settings and
+    /// [plugins.example.permissions] for network and credentials allowlists.
+    /// In [plugins.example.source] set path = "/opt/plugins/example.wasm" or
+    /// oci = "registry.example.org/plugins/example:stable". Pin the Wasm with
+    /// sha256 (64 lowercase hex digits). Set automatic = true only to trust
+    /// this source for unattended checks at startup and every hour.
+    /// For private OCI pulls set docker_auth = true. Only add token_hosts =
+    /// ["login.example.org"] if you trust that host with registry credentials.
+    pub plugins: Option<std::collections::BTreeMap<String, crate::plugins::Overrides>>,
 }
 
 /// Varlink server settings (see `server.rs`).
@@ -682,6 +694,38 @@ pub fn template() -> String {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn plugin_overrides_load_from_toml() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            r#"
+            [plugins.example]
+            search = false
+            [plugins.example.settings]
+            project = "abc"
+            [plugins.example.sync.items]
+            interval_secs = 900
+            [plugins.example.permissions]
+            network = []
+            "#,
+        )
+        .unwrap();
+        let cfg = Config::builder().file(path).load().unwrap();
+        assert_eq!(
+            cfg.plugins.unwrap()["example"],
+            serde_json::from_value(serde_json::json!({
+                "search": false,
+                "settings": {"project": "abc"},
+                "sync": {"items": {"interval_secs": 900}},
+                "permissions": {"network": []}
+            }))
+            .unwrap()
+        );
+        assert!(template().contains("plugins.example.sync.items"));
+    }
 
     #[test]
     fn reconnect_defaults_are_short_and_enabled() {

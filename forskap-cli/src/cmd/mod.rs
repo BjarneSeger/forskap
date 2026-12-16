@@ -8,6 +8,7 @@ pub mod epic;
 #[cfg(target_os = "linux")]
 pub mod integration;
 pub mod item;
+pub mod plugin;
 pub mod project;
 pub mod queue;
 pub mod search;

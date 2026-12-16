@@ -295,6 +295,7 @@ impl Daemon {
         let session: SessionSlot = Arc::new(RwLock::new(session));
 
         std::fs::create_dir_all(&db_dir)?;
+        std::fs::set_permissions(&db_dir, std::fs::Permissions::from_mode(0o700))?;
         let db = fjall::Database::builder(&db_dir).open()?;
         match db::drop_keyspaces(&db, &RETIRED_KEYSPACES) {
             Ok(dropped) if !dropped.is_empty() => {
@@ -318,7 +319,11 @@ impl Daemon {
         let queue = RetryQueue::new(Arc::clone(&session), &db, Arc::clone(&config))?;
         queue.on_settled(settle_hook(&sync, &config));
         let rotation = Arc::new(rotate::Rotation::default());
+        let plugins = crate::plugins::Registry::open(&db, keychain.clone(), config.clone())
+            .map_err(std::io::Error::other)?;
+        plugins.start();
         let handlers = Arc::new(Handlers {
+            plugins: Some(plugins),
             session,
             sync: Arc::clone(&sync),
             usage,

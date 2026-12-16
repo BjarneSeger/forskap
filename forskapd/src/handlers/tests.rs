@@ -74,6 +74,7 @@ fn handlers_with(state: ConnState) -> (Handlers, tempfile::TempDir) {
     let queue = RetryQueue::new(Arc::clone(&session), &db, Arc::clone(&config)).unwrap();
     (
         Handlers {
+            plugins: None,
             session,
             sync,
             usage: Arc::new(crate::usage::UsageStats::open(&db).unwrap()),

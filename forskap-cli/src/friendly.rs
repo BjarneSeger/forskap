@@ -46,6 +46,7 @@ impl DaemonError for forskap_api::Error {
             ErrorKind::NotFound(Some(args)) => args.message.clone(),
             ErrorKind::GitlabUnavailable(Some(args)) => args.message.clone(),
             ErrorKind::Internal(Some(args)) => args.message.clone(),
+            ErrorKind::PluginError(Some(args)) => args.message.clone(),
             _ => return None,
         })
     }
@@ -65,6 +66,7 @@ impl DaemonError for admin::Error {
             admin::ErrorKind::GitlabError(Some(args)) => refused(&args.message, args.status),
             admin::ErrorKind::GitlabUnavailable(Some(args)) => args.message.clone(),
             admin::ErrorKind::Internal(Some(args)) => args.message.clone(),
+            admin::ErrorKind::PluginError(Some(args)) => args.message.clone(),
             _ => return None,
         })
     }

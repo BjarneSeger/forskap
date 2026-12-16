@@ -98,13 +98,13 @@ Within a major version, a client can rely on these:
 - A field new to a reply, to a struct or to an error is optional (`?T`).
 - A new argument is optional, so a call that leaves it out means what it meant before.
   The methods whose arguments grow take them in one struct (`SearchOptions`,
-  `WorkItemFilter`, `NewWorkItem`, `Scope`), and a new one is a new optional field of
+  `WorkItemFilter`, `NewWorkItem`, `Scope`, `PluginInvokeOptions`), and a new one is a new optional field of
   it: the bindings' signatures stay, and a caller that fills the struct from `Default`
   (`SearchOptions { limit: Some(5), ..Default::default() }` in Rust) or names the
   fields it sets (Go) keeps compiling.
 - An enum that a reply or an error can carry, directly or in a field of a struct it
-  carries (`IssuableKind`, `HistorySource`, `NotAuthReason`), gets no new variants: a
-  new state is a new optional field. The enums only arguments take (`SearchKind`,
+  carries (`IssuableKind`, `HistorySource`, `NotAuthReason`, `PluginErrorCode`), gets
+  no new variants. A new state is a new optional field. The enums only arguments take (`SearchKind`,
   `WorkItemRole`, `WorkItemState`) may get new ones, which an older daemon refuses.
 - A reply that grows by more than one thing takes them in one optional struct
   (`GetStatus.dormancy`, `WhoAmI.rotation`): the Go binding returns a reply's fields
@@ -220,6 +220,11 @@ GitLab duration, a blank `item.title`, a label containing a comma (`item.labels`
 `argument` is the argument's name as the method declares it, a value inside an
 argument struct named by its path. Nothing was sent to GitLab, queued or stored, and
 the same call fails the same way again; it is answered whatever the session is.
+
+`PluginError(code: PluginErrorCode, message: string)` — a [plugin command](#plugin-commands)
+failed. Match the code and display the message. An unknown option in the
+Varlink request gets `InvalidParameter`. An unknown command argument gets
+`PluginError` with code `invalid_arguments`.
 
 `NotFound (message: string)` — the daemon has no such thing: an `id` that
 `RetryFailure` or `DismissFailure` doesn't know (dismissed, retried already, or never
@@ -504,6 +509,55 @@ failed. `detail` stays what the session was lost with; `last_error` follows the
 attempts. A call that finds the session waiting for a locked keychain makes the
 daemon look at once, so `retry_at` can lie in the past by the time it is read.
 
+## Plugin commands
+
+Since 1.4, clients can discover and invoke installed commands without the
+plugin SDK or a GitLab session. Installation, permissions, settings and login
+remain administrative. The public calls expose no handler entry points.
+
+### `ListPlugins() -> (plugins: []PluginSummary)`
+
+Returns the `name`, `version` and `about` of each enabled namespace.
+
+### `DescribePlugin(plugin: string) -> (descriptor: PluginDescriptor, revision: string)`
+
+Pass the namespace name. Each command has a path relative to the namespace,
+help, arguments, a result schema and presentation widgets. The plugin author
+versions each path's argument and result schema with `schema_version`
+(default 1), independently of the plugin release, Wasm ABI and Varlink version.
+Check that version before interpreting plugin-specific data. The opaque
+`revision` identifies the installed artifact and can change even when a
+command schema stays the same.
+
+`result` maps field names to types. For a direct read with an empty result
+schema, each `inputs` entry names a result field. Look up its record schema in
+`resources`, or use just the selected `field` when nonempty. The value is a
+list unless `single` selects the first match or `null`. An `action` marks a
+write and `action.queue` says whether it accepts offline submission.
+
+### `InvokePlugin(plugin: string, command: []string, arguments: object, options: ?PluginInvokeOptions) -> (result: object, warnings: []string)`
+
+Send the path as `command` and key `arguments` by argument name. Use booleans
+for flags (nonempty `long` and empty `value`) and strings for everything else.
+Send `{}` for no arguments. The daemon applies defaults and checks required
+fields and conflicts. This request reads an item from the example plugin's cache.
+
+```json
+{"plugin":"example","command":["get","item"],"arguments":{"name":"beta"},"options":{"offline":true}}
+```
+
+Pass `options.revision` from the description to reject a changed artifact
+with `stale_descriptor` before execution. Both booleans default to false.
+An omitted or null option uses its default.
+
+- A cached read with `offline` requires complete local coverage. Use `refresh`
+  alone to request fresh data. Check `missing_coverage` and `sync_failed`
+  separately and show any successful reply's `warnings` alongside the result.
+- An action normally tries to execute immediately. Use `offline` to queue
+  an eligible write. A queued write returns `{"queued":true,"id":"..."}`
+  in `result`. Immediate success returns the command result. An execution
+  error can leave the outcome unknown. Verify it before resubmitting.
+
 ## Writing (queued when GitLab is away)
 
 The four methods of this section take the target as `(project_id, iid, kind)` —
@@ -726,6 +780,13 @@ reply. It declares the errors its methods reply under its own name
 (`org.thehoster.forskapd.admin.GitlabError`, `…GitlabUnavailable`, `…Internal`): a
 varlink error belongs to one interface. Each means what the main interface's error of
 that name means.
+
+## Plugin administration
+
+`ManagePlugin` is admin-only. The original admin
+`ListPlugins`, `DescribePlugin` and `InvokePlugin` remain available to the
+bundled CLI. Admin discovery includes disabled installations and full manifests.
+Public clients should use the [public methods](#plugin-commands).
 
 ## Sync status
 

@@ -39,6 +39,18 @@ if !forskap_api::compatible(&status.api_version) {
 A daemon that answers `GetStatus` with `org.varlink.service.MethodNotFound` is older
 than 0.32.0, from before the interface was stable.
 
+## Plugin commands
+
+Since 1.4, use `list_plugins()`, `describe_plugin(name)` and
+`invoke_plugin(name, path, arguments, options)` on the public client.
+Check the command's `schema_version` before decoding its JSON result and
+pass the description's `revision` in `PluginInvokeOptions` to detect an upgrade.
+Match `ErrorKind::PluginError(Some(details))` on `details.code`.
+
+The [wire contract](../forskapd/docs/varlink_interface.md#plugin-commands)
+covers discovery, offline reads and queued actions. The plugin author versions
+each command schema independently. Installation and login stay on admin.
+
 ## License
 
 Licensed under either [Apache-2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT) license, at

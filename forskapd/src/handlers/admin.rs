@@ -16,6 +16,8 @@ use crate::secrets::{Credentials, Token, Unlock};
 use crate::sync::{Clear, Job};
 
 use super::{ConnState, Handlers, Session, now_secs, wire};
+use forskap_api::admin;
+use serde_json::Value;
 
 /// How long `GetSyncJobs` waits for the worker, which answers between two
 /// awaits even with a fetch in flight.
@@ -40,8 +42,71 @@ fn reply_failed<C: VarlinkCallError + ?Sized>(
     }
 }
 
+fn plugin_failure<C: VarlinkCallError + ?Sized>(
+    call: &mut C,
+    error: crate::plugins::Error,
+) -> ::varlink::Result<()> {
+    call.reply_plugin_error(error.code(), error.to_string())
+}
+
 #[async_trait::async_trait]
 impl VarlinkInterface for Handlers {
+    async fn manage_plugin(
+        &self,
+        call: &mut dyn admin::Call_ManagePlugin,
+        action: String,
+        plugin: String,
+        options: Value,
+    ) -> ::varlink::Result<()> {
+        let Some(registry) = &self.plugins else {
+            return plugin_failure(call, crate::plugins::Error::Unavailable);
+        };
+        match registry.manage(&action, &plugin, options).await {
+            Ok(result) => call.reply(result),
+            Err(error) => plugin_failure(call, error),
+        }
+    }
+
+    async fn list_plugins(&self, call: &mut dyn admin::Call_ListPlugins) -> ::varlink::Result<()> {
+        call.reply(
+            self.plugins
+                .as_ref()
+                .map(|registry| registry.list())
+                .unwrap_or_default(),
+        )
+    }
+
+    async fn describe_plugin(
+        &self,
+        call: &mut dyn admin::Call_DescribePlugin,
+        plugin: String,
+    ) -> ::varlink::Result<()> {
+        let Some(registry) = &self.plugins else {
+            return plugin_failure(call, crate::plugins::Error::Unavailable);
+        };
+        match registry.describe(&plugin) {
+            Ok((descriptor, revision)) => call.reply(descriptor, revision),
+            Err(error) => plugin_failure(call, error),
+        }
+    }
+
+    async fn invoke_plugin(
+        &self,
+        call: &mut dyn admin::Call_InvokePlugin,
+        plugin: String,
+        command: Vec<String>,
+        arguments: Value,
+        options: Value,
+    ) -> ::varlink::Result<()> {
+        let Some(registry) = &self.plugins else {
+            return plugin_failure(call, crate::plugins::Error::Unavailable);
+        };
+        match registry.invoke(&plugin, &command, arguments, options).await {
+            Ok((result, warnings)) => call.reply(result, warnings),
+            Err(error) => plugin_failure(call, error),
+        }
+    }
+
     #[instrument(skip(self, call))]
     async fn clear_cache(
         &self,

@@ -18,29 +18,105 @@ use forskap_api::VarlinkClientInterface as _;
 use forskap_api::admin::{
     GetSyncJobs_Reply, SyncJob, SyncJobHold, SyncJobStatus, VarlinkClientInterface,
 };
+use forskap_api::plugin::{JobPhase, Status};
 
 use crate::cli::{OutputFormat, WatchArgs};
 use crate::friendly::{self, friendly};
-use crate::{client, output, style, watch};
+use crate::{client, output, provider, style, watch};
 
 pub async fn run(all: bool, format: OutputFormat, watch: WatchArgs) -> Result<()> {
     if let Some(every) = watch::interval(watch, format)? {
-        let frame = || async {
-            let reply = fetch().await?;
-            let on_hold = on_hold(&reply).await;
-            Ok(text(&reply, on_hold.as_deref(), all))
-        };
-        return watch::run(every, frame).await;
+        return watch::run(every, || async { Ok(frame(&fetch().await?, all).await) }).await;
     }
     let reply = fetch().await?;
-    // Structured output carries `connected` itself; only the text asks why.
-    let on_hold = match format {
-        OutputFormat::Text => on_hold(&reply).await,
-        OutputFormat::Json | OutputFormat::Yaml => None,
+    let view = match format {
+        OutputFormat::Text => frame(&reply, all).await,
+        OutputFormat::Json | OutputFormat::Yaml => String::new(),
     };
-    output::emit(format, &reply, |reply| {
-        out!("{}", text(reply, on_hold.as_deref(), all))
-    })
+    output::emit(format, &reply, |_| out!("{view}"))
+}
+
+async fn frame(reply: &GetSyncJobs_Reply, all: bool) -> String {
+    let on_hold = on_hold(reply).await;
+    let mut view = text(reply, on_hold.as_deref(), all);
+    let (lines, _) = plugin_status().await;
+    if !lines.is_empty() {
+        view.push_str(&format!(
+            "\n{}\n{}\n",
+            style::heading("Plugins:"),
+            lines.join("\n")
+        ));
+    }
+    view
+}
+
+/// Supplemental text for both sync views. Older daemons have no plugin status.
+pub async fn plugin_status() -> (Vec<String>, bool) {
+    let lookup = async {
+        let admin = client::connect_admin().await.ok()?;
+        let status = provider::status(&admin, "").await.ok()?;
+        Some(plugin_lines(&status, Utc::now().timestamp()))
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(2), lookup)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+pub(crate) fn plugin_lines(status: &Status, now: i64) -> (Vec<String>, bool) {
+    let now = now.max(0) as u64;
+    let elapsed = |secs: u64| span(i64::try_from(secs).unwrap_or(i64::MAX));
+    let mut lines = Vec::new();
+    let mut failing = false;
+    for plugin in &status.plugins {
+        let state = if plugin.enabled {
+            "enabled"
+        } else {
+            "disabled"
+        };
+        let mut line = format!("{}  {state}", plugin.name);
+        if let Some(account) = &plugin.account {
+            line.push_str(&format!("  {account}"));
+        }
+        if plugin.enabled
+            && let Some(error) = &plugin.error
+        {
+            failing = true;
+            line.push_str(&format!("  {error}"));
+        }
+        lines.push(line);
+        for job in &plugin.jobs {
+            let state = match job.status {
+                JobPhase::Waiting => "waiting",
+                JobPhase::BackingOff => "backing_off",
+                JobPhase::Due => "due",
+            };
+            let last = match job.last_success {
+                0 => "never".into(),
+                at => format!("{} ago", elapsed(now.saturating_sub(at))),
+            };
+            let mut line = format!(
+                "  {}  {state}  last {last}  every {}",
+                job.job,
+                elapsed(job.interval_secs)
+            );
+            if job.retry_at > now {
+                line.push_str(&format!("  retry in {}", elapsed(job.retry_at - now)));
+            } else if job.due_at > now {
+                line.push_str(&format!("  due in {}", elapsed(job.due_at - now)));
+            }
+            if job.failures > 0 || job.error.is_some() {
+                failing = true;
+                line.push_str(&format!(
+                    "  {}",
+                    failure(job.failures.into(), job.error.as_deref())
+                ));
+            }
+            lines.push(line);
+        }
+    }
+    (lines, failing)
 }
 
 // Connects per call: a watch has to find a restarted daemon again.

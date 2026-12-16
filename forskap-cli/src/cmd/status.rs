@@ -20,6 +20,7 @@ use forskap_api::QueuedWrite;
 use forskap_api::admin::{
     self, GetSyncJobs_Reply, SyncJob, SyncJobStatus, VarlinkClientInterface as _,
 };
+use forskap_api::plugin::{ActionState, QueueStatus};
 use forskap_api::{
     API_VERSION, Dormancy, ErrorKind as ApiErrorKind, FailedTask, GetQueue_Reply, NotAuthReason,
     TokenRotation, VarlinkClient, VarlinkClientInterface, WhoAmI_Reply,
@@ -30,7 +31,7 @@ use crate::cli::{OutputFormat, WatchArgs};
 use crate::cmd::auth::status::{EXPIRY_WARN_SECS, expiry, rotation_notes, token_line};
 use crate::cmd::sync::jobs::{self, failure, kind, pause, span};
 use crate::friendly::DaemonError;
-use crate::{client, config, friendly, output, style, watch};
+use crate::{client, config, friendly, output, provider, style, watch};
 
 /// The CLI's own version. The daemon's may differ: what has to fit is the
 /// interface ([`forskap_api::compatible`]).
@@ -59,22 +60,37 @@ pub async fn run(format: OutputFormat, watch: WatchArgs) -> Result<()> {
     let socket = socket.as_str();
     match every {
         Some(every) => {
-            watch::run(
-                every,
-                move || async move { Ok(render(&check(socket).await)) },
-            )
+            watch::run(every, move || async move {
+                Ok(render(&check(socket, format).await))
+            })
             .await
         }
         None => {
-            let report = check(socket).await;
+            let report = check(socket, format).await;
             output::emit(format, &report, |report| out!("{}", render(report)))?;
             outcome(&report)
         }
     }
 }
 
-async fn check(socket: &str) -> Report {
-    evaluate(&gather(socket).await, Utc::now())
+async fn check(socket: &str, format: OutputFormat) -> Report {
+    let answers = gather(socket).await;
+    let mut report = evaluate(&answers, Utc::now());
+    if matches!(format, OutputFormat::Text) && matches!(answers.jobs, Answer::Got(_)) {
+        let (lines, failing) = jobs::plugin_status().await;
+        if !lines.is_empty() {
+            let sync = &mut report.checks.sync;
+            sync.summary.insert_str(0, "GitLab — ");
+            sync.details.push("Plugins:".into());
+            sync.details.extend(lines);
+            if failing {
+                sync.level = sync.level.max(Level::Warning);
+                report.level = report.level.max(sync.level);
+                sync.summary.push_str(", plugin errors");
+            }
+        }
+    }
+    report
 }
 
 /// `forskap status` found an error and printed it: `main` exits non-zero
@@ -109,6 +125,7 @@ struct Answers {
     /// The writes still waiting; `None` from a daemon too old to list them.
     queued: Answer<Option<GetQueue_Reply>>,
     failures: Answer<Vec<FailedTask>>,
+    actions: Answer<QueueStatus>,
 }
 
 enum Answer<T> {
@@ -164,6 +181,7 @@ async fn gather(socket: &str) -> Answers {
         jobs: Answer::Unasked,
         queued: Answer::Unasked,
         failures: Answer::Unasked,
+        actions: Answer::Unasked,
     };
     let conn = match ask(client::open(socket)).await {
         Some(Ok(conn)) => conn,
@@ -226,6 +244,13 @@ async fn gather(socket: &str) -> Answers {
         return answers;
     }
     answers.failures = answer(ask(api.get_failures().call()).await).map(|r| r.failures);
+    if !matches!(answers.failures, Answer::TimedOut) {
+        answers.actions = match ask(provider::queue(&admin, "")).await {
+            Some(Ok(actions)) => Answer::Got(actions),
+            Some(Err(e)) => Answer::Failed(e.to_string()),
+            None => Answer::TimedOut,
+        };
+    }
     answers
 }
 
@@ -432,6 +457,31 @@ struct QueueFacts {
     /// say.
     #[serde(skip_serializing_if = "Option::is_none")]
     queued_writes: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plugin_actions: Option<ActionCounts>,
+}
+
+#[derive(Default, Serialize)]
+struct ActionCounts {
+    pending: usize,
+    failed: usize,
+    suspended: usize,
+    uncertain: usize,
+}
+
+impl From<&QueueStatus> for ActionCounts {
+    fn from(actions: &QueueStatus) -> Self {
+        let mut counts = Self::default();
+        for action in &actions.items {
+            match action.state {
+                ActionState::Pending => counts.pending += 1,
+                ActionState::Failed => counts.failed += 1,
+                ActionState::Suspended => counts.suspended += 1,
+                ActionState::Uncertain => counts.uncertain += 1,
+            }
+        }
+        counts
+    }
 }
 
 fn evaluate(a: &Answers, now: DateTime<Utc>) -> Report {
@@ -1038,19 +1088,32 @@ fn queue(a: &Answers, link: Link, now: i64) -> Check<QueueFacts> {
         _ => None,
     };
     let waiting = queued.map_or(0, |q| q.writes.len());
+    let mut findings = Vec::new();
+    let plugin_actions = match &a.actions {
+        Answer::Got(actions) if !actions.items.is_empty() => Some(ActionCounts::from(actions)),
+        Answer::Failed(why) => {
+            findings.push(
+                Finding::new(Level::Warning, "plugin queue unavailable").details(vec![why.clone()]),
+            );
+            None
+        }
+        Answer::TimedOut => {
+            findings.push(Finding::new(Level::Warning, "plugin queue timed out"));
+            None
+        }
+        _ => None,
+    };
     let facts = QueueFacts {
-        failed_writes: failures.len(),
-        queued_writes: queued.map(|q| q.writes.len()),
+        failed_writes: failures.len() + plugin_actions.as_ref().map_or(0, |c| c.failed),
+        queued_writes: queued.map(|_| waiting + plugin_actions.as_ref().map_or(0, |c| c.pending)),
+        plugin_actions,
     };
     let writes = |n: usize| if n == 1 { "write" } else { "writes" };
-    let mut findings = Vec::new();
-    if !failures.is_empty() {
-        let n = failures.len();
+    if facts.failed_writes > 0 {
+        let n = facts.failed_writes;
         findings.push(
             Finding::new(Level::Warning, format!("{n} failed {}", writes(n))).details(vec![
-                "GitLab rejected them, or they outlived the retry window: `forskap queue list` \
-                 shows them, to retry or dismiss."
-                    .to_string(),
+                "Run `forskap queue list` to see why and how to retry or dismiss them.".into(),
             ]),
         );
     }
@@ -1061,8 +1124,36 @@ fn queue(a: &Answers, link: Link, now: i64) -> Check<QueueFacts> {
             _ => "The daemon is sending them; `forskap queue list` shows how far each is."
                 .to_string(),
         };
-        let line = format!("{waiting} {} queued", writes(waiting));
+        let source = if facts.plugin_actions.is_some() {
+            "GitLab "
+        } else {
+            ""
+        };
+        let line = format!("{waiting} {source}{} queued", writes(waiting));
         findings.push(Finding::new(Level::Ok, line).details(vec![why]));
+    }
+    if let Some(counts) = &facts.plugin_actions {
+        let level = if counts.suspended + counts.uncertain > 0 {
+            Level::Warning
+        } else {
+            Level::Ok
+        };
+        let line = format!(
+            "plugin actions — {} pending, {} failed, {} suspended, {} uncertain",
+            counts.pending, counts.failed, counts.suspended, counts.uncertain
+        );
+        let mut finding = Finding::new(level, line);
+        if counts.uncertain > 0 {
+            finding.details.push(
+                "Check uncertain actions before retrying. They may already have succeeded.".into(),
+            );
+        }
+        if facts.failed_writes == 0 {
+            finding
+                .details
+                .push("Inspect individual actions with `forskap queue list`.".into());
+        }
+        findings.push(finding);
     }
     conclude("queue", "no failed writes".to_string(), findings).facts(facts)
 }
@@ -1262,6 +1353,7 @@ mod tests {
             ]),
             queued: Answer::Got(Some(no_queue())),
             failures: Answer::Got(Vec::new()),
+            actions: Answer::Got(QueueStatus::default()),
         }
     }
 
@@ -1276,6 +1368,7 @@ mod tests {
             jobs: Answer::Unasked,
             queued: Answer::Unasked,
             failures: Answer::Unasked,
+            actions: Answer::Unasked,
         }
     }
 
@@ -1351,6 +1444,7 @@ mod tests {
             jobs: Answer::Unasked,
             queued: Answer::Unasked,
             failures: Answer::Unasked,
+            actions: Answer::Unasked,
             ..healthy()
         };
         let report = report(&answers);
@@ -1372,6 +1466,7 @@ mod tests {
             jobs: Answer::TimedOut,
             queued: Answer::Unasked,
             failures: Answer::Unasked,
+            actions: Answer::Unasked,
             ..healthy()
         };
         let report = evaluate(&answers, now());
@@ -2267,6 +2362,47 @@ healthy
         );
     }
 
+    #[test]
+    fn plugin_queue_warns_only_when_actions_need_attention() {
+        for (state, level) in [
+            (ActionState::Pending, Level::Ok),
+            (ActionState::Failed, Level::Warning),
+            (ActionState::Suspended, Level::Warning),
+            (ActionState::Uncertain, Level::Warning),
+        ] {
+            let item = forskap_api::plugin::QueuedAction {
+                id: "action".into(),
+                plugin: "demo".into(),
+                command: vec!["send".into()],
+                submitted_at: "2026-01-02T03:04:05Z".into(),
+                state,
+                attempts: 1,
+                error: None,
+            };
+            let answers = Answers {
+                actions: Answer::Got(QueueStatus { items: vec![item] }),
+                ..healthy()
+            };
+            let queue = report(&answers).checks.queue;
+            assert_eq!(queue.level, level);
+            assert!(
+                queue
+                    .details
+                    .iter()
+                    .any(|d| d.contains("forskap queue list"))
+            );
+            let facts = queue.facts.unwrap();
+            assert_eq!(
+                facts.failed_writes,
+                usize::from(state == ActionState::Failed)
+            );
+            assert_eq!(
+                facts.queued_writes,
+                Some(usize::from(state == ActionState::Pending))
+            );
+        }
+    }
+
     /// A daemon before 1.3 lists no queue: the check is what it was, and
     /// its facts say nothing of what waits.
     #[test]
@@ -2440,6 +2576,7 @@ healthy
             jobs: Answer::Unasked,
             queued: Answer::Unasked,
             failures: Answer::Unasked,
+            actions: Answer::Unasked,
             ..healthy()
         };
         let report = report(&answers);

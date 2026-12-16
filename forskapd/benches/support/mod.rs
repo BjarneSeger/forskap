@@ -76,6 +76,7 @@ pub fn dormant_env() -> BenchEnv {
     drop(_guard);
     BenchEnv {
         h: Handlers {
+            plugins: None,
             session,
             sync,
             usage,
@@ -117,14 +118,18 @@ fn label_set(i: u64) -> Vec<String> {
 /// rest say `steady`. Component suffix varies so substring scans can't
 /// short-circuit on a shared prefix.
 fn title(i: u64, noun: &str) -> String {
-    let marker = if i % 100 == 0 { "flaky" } else { "steady" };
+    let marker = if i.is_multiple_of(100) {
+        "flaky"
+    } else {
+        "steady"
+    };
     format!("{noun} {i}: {marker} sync in component {}", i % 97)
 }
 
 /// Half the corpus lives under the `team` namespace, half under `other`, so
 /// group filters are selective.
 fn namespace(i: u64) -> &'static str {
-    if i % 2 == 0 { "team" } else { "other" }
+    if i.is_multiple_of(2) { "team" } else { "other" }
 }
 
 /// 50 projects; `(project, iid)` is unique per `i`.
@@ -148,7 +153,12 @@ pub fn issue(i: u64) -> Issue {
             project_of(i),
             iid_of(i)
         ),
-        state: if i % 5 == 0 { "closed" } else { "opened" }.to_string(),
+        state: if i.is_multiple_of(5) {
+            "closed"
+        } else {
+            "opened"
+        }
+        .to_string(),
         labels: label_set(i),
         updated_at: shuffled(i, 1_000_000) + 1,
         ..Default::default()
@@ -156,7 +166,7 @@ pub fn issue(i: u64) -> Issue {
 }
 
 pub fn merge_request(i: u64) -> MergeRequest {
-    let assignees = if i % 3 == 0 {
+    let assignees = if i.is_multiple_of(3) {
         vec![UserRef {
             id: 999,
             username: "other".to_string(),
@@ -175,7 +185,12 @@ pub fn merge_request(i: u64) -> MergeRequest {
             project_of(i),
             iid_of(i)
         ),
-        state: if i % 5 == 0 { "merged" } else { "opened" }.to_string(),
+        state: if i.is_multiple_of(5) {
+            "merged"
+        } else {
+            "opened"
+        }
+        .to_string(),
         labels: label_set(i),
         assignees,
         updated_at: shuffled(i, 1_000_000) + 1,
@@ -232,7 +247,7 @@ pub fn timelog(i: u64, now: u64) -> Timelog {
     Timelog {
         id: i + 1,
         spent_at: now - shuffled(i, 30 * 86_400),
-        kind: if i % 4 == 0 {
+        kind: if i.is_multiple_of(4) {
             Issuable::MergeRequest
         } else {
             Issuable::Issue

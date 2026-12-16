@@ -6,18 +6,25 @@ license.workspace = true
 default-run = "forskapd"
 
 [dependencies]
+semver.workspace = true
+base64 = "0.22"
+iana-time-zone = "0.1"
+chrono-tz = "0.10"
+wasmtime = { version = "38", default-features = false, features = ["async", "cranelift", "parallel-compilation", "runtime", "std"] }
+wasmtime-wasi = { version = "38", default-features = false, features = ["p1"] }
 gitlab.workspace = true
-# Not used in the code: the `gitlab` crate builds its own reqwest client, and
-# cargo's feature unification lets the `gzip` asked for here reach it. With it
-# compiled in, that client sends `Accept-Encoding: gzip` and decodes the answer
-# (a page of 100 projects is 121 kB plain, about 7 kB gzipped). A test in
-# `src/gitlab.rs` fails if a dependency bump splits the two reqwest versions.
-reqwest.workspace = true
+# Shared by the provider transport and GitLab so both support gzip.
+reqwest = { workspace = true, features = ["cookies", "form"] }
+oci-spec = { version = "0.10", default-features = false, features = ["distribution", "image"] }
+docker_credential = "1.4"
+http-auth = { version = "0.1.10", default-features = false }
+hex = "0.4"
+getrandom = "0.4"
 notify.workspace = true
 fjall.workspace = true
 xxhash-rust.workspace = true
 varlink.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["process", "io-util"] }
 serde.workspace = true
 serde_json.workspace = true
 serde_ignored.workspace = true
@@ -28,6 +35,7 @@ dirs.workspace = true
 http.workspace = true
 async-trait.workspace = true
 forskap-api.workspace = true
+forskap-plugin.workspace = true
 chrono.workspace = true
 confique.workspace = true
 clap.workspace = true
@@ -42,6 +50,8 @@ security-framework-sys = { workspace = true, features = ["OSX_10_15"] }
 oo7 = { workspace = true }
 
 [dev-dependencies]
+wasm-encoder.workspace = true
+anyhow.workspace = true
 criterion = { version = "0.8", features = ["async_tokio", "html_reports"] }
 proptest.workspace = true
 url = "2"

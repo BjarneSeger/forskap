@@ -1,4 +1,4 @@
-//! Projections of stored GitLab rows onto the varlink wire types.
+//! Projections onto the public and admin Varlink wire types.
 
 use forskap_api::admin::{SyncJob, SyncJobHold, SyncJobStatus};
 use forskap_api::{
@@ -11,6 +11,82 @@ use crate::query::{board_column, namespace_of};
 use crate::queue::QueuedWriteView;
 use crate::rotate::TokenReport;
 use crate::sync::{Hold, JobInfo, JobStatus, model};
+
+/// Expose command schemas and views without the installation or handler configuration.
+pub fn plugin_descriptor(
+    manifest: forskap_api::plugin::Manifest,
+) -> serde_json::Result<forskap_api::PluginDescriptor> {
+    use forskap_api::{
+        PluginAction, PluginArgument, PluginCommand, PluginDescriptor, PluginInput, PluginResource,
+    };
+
+    let mut commands = Vec::with_capacity(manifest.commands.len());
+    for cmd in manifest.commands {
+        let arguments = cmd
+            .arguments
+            .into_iter()
+            .map(|arg| PluginArgument {
+                name: arg.name,
+                long: arg.long,
+                help: arg.help,
+                value: arg.value,
+                default: arg.default,
+                required: arg.required,
+                conflicts: arg.conflicts,
+                suggestions: arg.suggestions,
+                completion: arg.completion,
+            })
+            .collect();
+        let inputs = cmd
+            .inputs
+            .into_iter()
+            .map(|input| PluginInput {
+                name: input.name,
+                resource: input.resource,
+                single: input.single,
+                field: input.field,
+            })
+            .collect();
+        commands.push(PluginCommand {
+            path: cmd.path,
+            about: cmd.about,
+            schema_version: cmd.schema_version.into(),
+            arguments,
+            result: cmd.result.into_iter().collect(),
+            inputs,
+            range_arg: cmd.range_arg,
+            widgets: cmd
+                .widgets
+                .into_iter()
+                .map(serde_json::to_value)
+                .collect::<Result<_, _>>()?,
+            action: cmd.action.map(|action| PluginAction {
+                queue: action.queue,
+            }),
+        });
+    }
+    let referenced: std::collections::HashSet<_> = commands
+        .iter()
+        .flat_map(|cmd| &cmd.inputs)
+        .map(|input| &input.resource)
+        .collect();
+    let resources = manifest
+        .resources
+        .into_iter()
+        .filter(|resource| referenced.contains(&resource.name))
+        .map(|resource| PluginResource {
+            name: resource.name,
+            fields: resource.fields.into_iter().collect(),
+        })
+        .collect();
+    Ok(PluginDescriptor {
+        name: manifest.name,
+        version: manifest.version,
+        about: manifest.about,
+        commands,
+        resources,
+    })
+}
 
 /// What a wire item shows of its project.
 pub struct ProjectInfo {

@@ -12,24 +12,24 @@
 //! whose daemon doesn't come up — just means fewer candidates.
 
 use std::ffi::{OsStr, OsString};
-use std::time::Duration;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
-use clap::{Arg, Command, CommandFactory};
+use clap::{Arg, Command};
 use clap_complete::env::{Bash, Elvish, Fish, Powershell, Shells, Zsh};
-use clap_complete::{ArgValueCompleter, CompleteEnv, CompletionCandidate};
+use clap_complete::{ArgValueCandidates, ArgValueCompleter, CompleteEnv, CompletionCandidate};
 use forskap_api::{
     IssuableKind, Scope, Search_Reply, SearchKind, SearchOptions, VarlinkClient,
     VarlinkClientInterface, WorkItem,
 };
 
 use self::nushell::Nushell;
-use crate::cli::Cli;
 use crate::cmd::epic::group_of;
 use crate::cmd::project;
 use crate::item::{self, Item, project_of};
 use crate::refspec::{self, RefKind};
 use crate::state::{LastEpic, LastIssue};
-use crate::{client, state};
+use crate::{client, provider, state};
 
 mod nushell;
 
@@ -50,21 +50,42 @@ const EPIC_VERBS: [&str; 2] = ["view", "open"];
 /// Answer the shell and exit if this run is a completion request (`COMPLETE`
 /// is set); return otherwise. Must run before anything can print.
 pub fn run() {
-    CompleteEnv::with_factory(command)
-        .shells(Shells(&[
-            &Bash,
-            &Elvish,
-            &Fish,
-            &Powershell,
-            &Zsh,
-            &Nushell,
-        ]))
-        .complete();
+    CompleteEnv::with_factory(|| {
+        let words = line();
+        if words.is_empty() {
+            return command();
+        }
+        within_budget(async { provider::discover(command(), &words).await.ok() })
+            .map(|(tree, _)| tree)
+            .unwrap_or_else(command)
+    })
+    .shells(Shells(&[
+        &Bash,
+        &Elvish,
+        &Fish,
+        &Powershell,
+        &Zsh,
+        &Nushell,
+    ]))
+    .complete();
 }
 
 /// The argument tree with the completers attached; `cli.rs` only declares it.
 pub fn command() -> Command {
-    let mut cmd = Cli::command();
+    let mut cmd = crate::cli::command();
+    for group in ["auth", "plugin", "queue"] {
+        cmd = cmd.mut_subcommand(group, |group| {
+            group.mut_subcommands(|sub| {
+                sub.mut_args(|arg| {
+                    if arg.get_id() == "plugin" {
+                        arg.add(ArgValueCandidates::new(plugin_names))
+                    } else {
+                        arg
+                    }
+                })
+            })
+        });
+    }
     for (group, kind) in [("issue", RefKind::Issue), ("mr", RefKind::Mr)] {
         cmd = cmd.mut_subcommand(group, |mut group| {
             for verb in TARGET_VERBS {
@@ -122,6 +143,50 @@ pub fn command() -> Command {
             })
         })
     })
+}
+
+fn plugin_names() -> Vec<CompletionCandidate> {
+    within_budget(async {
+        let admin = client::connect_admin().await.ok()?;
+        Some(
+            provider::list(&admin)
+                .await
+                .ok()?
+                .into_iter()
+                .map(|p| CompletionCandidate::new(p.name).help(Some(p.about.into())))
+                .collect(),
+        )
+    })
+    .unwrap_or_default()
+}
+
+pub fn plugin_argument(arg: Arg, name: &str, spec: &forskap_api::plugin::Argument) -> Arg {
+    if spec.suggestions.is_empty() && spec.completion.is_empty() {
+        return arg;
+    }
+    let name = name.to_owned();
+    let suggestions = spec.suggestions.clone();
+    let field = spec.completion.clone();
+    arg.add(ArgValueCandidates::new(move || {
+        let mut values = suggestions.clone();
+        if !field.is_empty() {
+            let cached: Option<Vec<String>> = within_budget(async {
+                let admin = client::connect_admin().await.ok()?;
+                let options = serde_json::json!({"field": field});
+                let mut reply = provider::manage(&admin, "complete", &name, options)
+                    .await
+                    .ok()?;
+                serde_json::from_value(reply["values"].take()).ok()
+            });
+            values.extend(cached.unwrap_or_default());
+        }
+        let mut seen = std::collections::HashSet::new();
+        values
+            .into_iter()
+            .filter(|v| !v.contains(char::is_control) && seen.insert(v.clone()))
+            .map(CompletionCandidate::new)
+            .collect()
+    }))
 }
 
 fn completing(arg: Arg, completer: impl Fn(&str) -> Vec<Candidate> + Send + Sync + 'static) -> Arg {
@@ -462,16 +527,16 @@ fn path_candidates(rows: Vec<PathRow>, current: &str) -> Vec<Candidate> {
 /// before `main` builds one), dropping it when the [`BUDGET`] is spent. The
 /// lookups write into a buffer of the caller's, so what arrived in time
 /// counts.
-fn within_budget(lookup: impl Future<Output = Option<()>>) {
+fn within_budget<T>(lookup: impl Future<Output = Option<T>>) -> Option<T> {
+    static START: OnceLock<Instant> = OnceLock::new();
+    let remaining = BUDGET.checked_sub(START.get_or_init(Instant::now).elapsed())?;
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
     else {
-        return;
+        return None;
     };
-    runtime.block_on(async {
-        let _ = tokio::time::timeout(BUDGET, lookup).await;
-    });
+    runtime.block_on(async { tokio::time::timeout(remaining, lookup).await.ok().flatten() })
 }
 
 /// The assigned items of `kind`, then the ones opened before, most used

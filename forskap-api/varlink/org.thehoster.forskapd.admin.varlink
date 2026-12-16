@@ -119,3 +119,36 @@ method Login(host: string, token: string) -> ()
 
 # Drops the session and the stored credentials.
 method Logout() -> ()
+
+# Experimental source plugin protocol.
+type PluginErrorCode (
+  unknown_plugin,
+  plugin_disabled,
+  unknown_command,
+  invalid_arguments,
+  stale_descriptor,
+  approval_required,
+  invalid_artifact,
+  invalid_manifest,
+  invalid_configuration,
+  login_required,
+  keychain_locked,
+  keychain_unavailable,
+  account_mismatch,
+  permission_denied,
+  missing_coverage,
+  sync_failed,
+  superseded,
+  invalid_output,
+  limit_exceeded,
+  timed_out,
+  execution_failed,
+  internal
+)
+
+# The code is machine-readable. Only the message is for display.
+error PluginError(code: PluginErrorCode, message: string)
+method ManagePlugin(action: string, plugin: string, options: object) -> (result: object)
+method ListPlugins() -> (plugins: []object)
+method DescribePlugin(plugin: string) -> (descriptor: object, revision: string)
+method InvokePlugin(plugin: string, command: []string, arguments: object, options: object) -> (result: object, warnings: []string)

@@ -15,6 +15,7 @@ pub mod error;
 pub mod gitlab;
 pub mod handlers;
 pub mod migrate;
+pub mod plugins;
 pub mod query;
 pub mod queue;
 pub mod reconnect;
@@ -27,4 +28,5 @@ pub mod sync;
 #[cfg(test)]
 pub(crate) mod testing;
 pub mod usage;
+mod wasm;
 pub mod write;
