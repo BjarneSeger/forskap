@@ -18,6 +18,24 @@ import (
 	"github.com/mittwald/cli-kit/term"
 )
 
+func renderReply(out io.Writer, output format.Format, spec sdk.Command, reply commandReply) error {
+	if reply.Warnings == nil {
+		reply.Warnings = []string{}
+	}
+	if output.IsStructured() {
+		raw, err := json.Marshal(reply)
+		if err != nil {
+			return err
+		}
+		return format.Write(out, output, json.RawMessage(raw))
+	}
+	if reply.Queued != nil {
+		_, err := fmt.Fprintf(out, "Queued action %s (see `forskap queue list`)\n", plain(reply.Queued.Id))
+		return err
+	}
+	return render(out, output, spec, reply.Result)
+}
+
 func render(out io.Writer, output format.Format, spec sdk.Command, result json.RawMessage) error {
 	if output.IsStructured() {
 		return format.Write(out, output, result)
@@ -30,13 +48,6 @@ func render(out io.Writer, output format.Format, spec sdk.Command, result json.R
 	}
 	if len(bytes.TrimSpace(result[decoder.InputOffset():])) != 0 {
 		return fmt.Errorf("trailing data in command result")
-	}
-	if spec.Action != nil && spec.Action.Queue {
-		receipt, _ := data.(map[string]any)
-		if id, ok := receipt["id"].(string); ok && receipt["queued"] == true {
-			_, err := fmt.Fprintf(out, "Queued action %s (see `forskap queue list`)\n", plain(id))
-			return err
-		}
 	}
 	if len(spec.Widgets) == 0 {
 		return format.WriteJSON(out, result)

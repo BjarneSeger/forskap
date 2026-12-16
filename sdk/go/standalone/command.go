@@ -86,7 +86,7 @@ func command(m sdk.Manifest, invoke func(context.Context, invocation) (commandRe
 			if err != nil {
 				return err
 			}
-			return render(c.OutOrStdout(), output, spec, reply.Result)
+			return renderReply(c.OutOrStdout(), output, spec, reply)
 		}
 	}
 	// Cobra otherwise treats an unknown nested command as a request for help.

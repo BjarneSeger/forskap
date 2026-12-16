@@ -8,8 +8,10 @@ package orgthehosterforskapd
 // one with several results returns a struct.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -191,8 +193,9 @@ func (c *Client) DescribePlugin(ctx context.Context, plugin string) (PluginDescr
 
 // PluginResult carries the command's JSON result or a queued write receipt.
 type PluginResult struct {
-	Result   json.RawMessage
-	Warnings []string
+	Result   json.RawMessage `json:"result,omitempty"`
+	Queued   *PluginReceipt  `json:"queued,omitempty"`
+	Warnings []string        `json:"warnings"`
 }
 
 // InvokePlugin runs a command path under plugin. Pass a JSON object for arguments
@@ -201,8 +204,18 @@ func (c *Client) InvokePlugin(ctx context.Context, plugin string, command []stri
 	if arguments == nil {
 		arguments = json.RawMessage("{}")
 	}
-	result, warnings, err := InvokePlugin().Call(ctx, c.conn, plugin, command, arguments, options)
-	return PluginResult{result, warnings}, err
+	result, queued, warnings, err := InvokePlugin().Call(ctx, c.conn, plugin, command, arguments, options)
+	if err != nil {
+		return PluginResult{}, err
+	}
+	if (result == nil) == (queued == nil) || (queued != nil && queued.Id == "") || (result != nil && !bytes.HasPrefix(bytes.TrimSpace(*result), []byte("{"))) {
+		return PluginResult{}, errors.New("invalid plugin reply, expected a result or queue receipt")
+	}
+	out := PluginResult{Queued: queued, Warnings: warnings}
+	if result != nil {
+		out.Result = *result
+	}
+	return out, nil
 }
 
 // GetAssignedWorkItems returns the open issues assigned to the authenticated

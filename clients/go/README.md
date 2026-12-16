@@ -265,7 +265,7 @@ if err != nil {
 Pass `nil` for empty arguments or default options. For writes, check
 `command.Action != nil && command.Action.Queue` before requesting offline
 submission. A [queued write](../../forskapd/docs/varlink_interface.md#plugin-commands)
-returns `{"queued":true,"id":"..."}` in `Result`.
+returns a receipt in `Queued`. Only completed calls populate `Result`.
 
 ### The admin interface
 

@@ -97,14 +97,16 @@ async fn install(r: &Registry, manifest: Value, reply: Value) -> Result<()> {
 }
 
 async fn book(r: &Registry, offline: bool) -> Result<Value> {
-    Ok(r.invoke(
-        "meals",
-        &["book".into()],
-        json!({"number":"1"}),
-        json!({"offline":offline}),
-    )
-    .await?
-    .0)
+    Ok(serde_json::to_value(
+        r.invoke(
+            "meals",
+            &["book".into()],
+            json!({"number":"1"}),
+            json!({"offline":offline}),
+        )
+        .await?
+        .0,
+    )?)
 }
 
 fn queue(r: &Registry) -> Result<Vec<QueuedAction>> {
@@ -133,7 +135,7 @@ async fn prepared_intent_and_submission_survive_restart_and_compatible_upgrade()
     .await?;
     let receipt = book(&r, true).await?;
     let first = one(&r)?;
-    assert_eq!(receipt, json!({"queued":true,"id":first.id}));
+    assert_eq!(receipt, json!({"queued":{"id":first.id}}));
     assert_eq!(first.attempts, 0);
     assert_eq!(first.command, ["book"]);
     chrono::DateTime::parse_from_rfc3339(&first.submitted_at).unwrap();
@@ -162,25 +164,26 @@ async fn failures_block_the_same_target_and_manual_retry_preserves_order() -> Re
     install(&r, m.clone(), reply("a")).await?;
     let first = book(&r, true).await?;
     let second = book(&r, false).await?;
-    assert_eq!(second["queued"], true);
+    assert!(second["queued"]["id"].is_string());
     install(&r, m.clone(), reply("b")).await?;
     let third = book(&r, true).await?;
     r.replay_actions().await?;
     let items = queue(&r)?;
     assert_eq!(items.len(), 3);
-    assert_eq!(items[0].id, first["id"]);
-    assert_eq!(items[1].id, second["id"]);
-    assert_eq!(items[2].id, third["id"]);
+    assert_eq!(items[0].id, first["queued"]["id"]);
+    assert_eq!(items[1].id, second["queued"]["id"]);
+    assert_eq!(items[2].id, third["queued"]["id"]);
     assert_eq!(items[0].state, ActionState::Failed);
     assert_eq!(items[1].attempts, 0);
     assert_eq!(items[2].state, ActionState::Failed);
     assert!(
-        r.manage("dismiss", "wrong", json!({"id":third["id"]}))
+        r.manage("dismiss", "wrong", json!({"id":third["queued"]["id"]}))
             .await
             .is_err()
     );
-    r.manage("dismiss", "", json!({"id":third["id"]})).await?;
-    r.manage("retry", "meals", json!({"id":first["id"]}))
+    r.manage("dismiss", "", json!({"id":third["queued"]["id"]}))
+        .await?;
+    r.manage("retry", "meals", json!({"id":first["queued"]["id"]}))
         .await?;
     assert_eq!(queue(&r)?[0].submitted_at, items[0].submitted_at);
     install(&r, m, json!({"result":{"result":{"ok":true}}})).await?;
@@ -235,7 +238,7 @@ async fn backoff_survives_restart_and_manual_retry_reopens_the_window() -> Resul
     )
     .await?;
     let receipt = book(&r, false).await?;
-    assert_eq!(receipt["queued"], true);
+    assert!(receipt["queued"]["id"].is_string());
     drop(r);
     let r = open(dir.path())?;
     r.replay_actions().await?;
@@ -378,7 +381,7 @@ async fn ambiguous_requires_idempotence_and_replay_skips_a_busy_writer() -> Resu
     let mut m = manifest();
     m["commands"][0]["action"]["idempotent"] = json!(true);
     install(&r, m.clone(), json!({"result":{"failure":"ambiguous"}})).await?;
-    assert_eq!(book(&r, false).await?["queued"], true);
+    assert!(book(&r, false).await?["queued"]["id"].is_string());
     let item = one(&r)?;
     assert_eq!(item.state, ActionState::Pending);
     let mut entry = r.load_action(&item.id)?.unwrap();
@@ -410,7 +413,7 @@ async fn successful_write_is_final_even_when_follow_up_effects_fail() -> Result<
     let (result, warnings) = r
         .invoke("meals", &["book".into()], json!({"number":"1"}), json!({}))
         .await?;
-    assert_eq!(result, json!({"ok":true}));
+    assert_eq!(result, Outcome::Result(json!({"ok":true})));
     assert_eq!(warnings.len(), 2);
     assert!(!warnings.join(" ").contains("fixture-token"));
     r.replay_actions().await?;
@@ -484,7 +487,7 @@ async fn shared_action_rotates_only_the_generation_it_used() -> Result<()> {
         json!({"result":{"result":{"ok":true},"credentials":{"jwt":"second"}}}),
     )
     .await?;
-    assert_eq!(book(&r, false).await?, json!({"ok":true}));
+    assert_eq!(book(&r, false).await?, json!({"result":{"ok":true}}));
     let second = entry.read(Unlock::Never).await?.unwrap();
     assert_eq!(second.credentials, json!({"jwt":"second"}));
     assert_ne!(second.generation, first.generation);
@@ -581,7 +584,7 @@ async fn incompatible_queue_is_suspended_until_explicitly_discarded() -> Result<
     install(&r, m, reply).await?;
     r.replay_actions().await?;
     let suspended = one(&r)?;
-    assert_eq!(suspended.id, first["id"]);
+    assert_eq!(suspended.id, first["queued"]["id"]);
     assert_eq!(suspended.state, ActionState::Suspended);
     assert_eq!(r.session(r.get("meals")?)?.scope, cache_scope);
     let review = || r.manage("rollback", "meals", json!({}));
@@ -592,7 +595,10 @@ async fn incompatible_queue_is_suspended_until_explicitly_discarded() -> Result<
     }))
         };
     let preview = review().await?;
-    assert_eq!(preview["upgrade"]["actions"][0]["id"], first["id"]);
+    assert_eq!(
+        preview["upgrade"]["actions"][0]["id"],
+        first["queued"]["id"]
+    );
     book(&r, true).await?;
     assert!(matches!(
         discard(preview).await,

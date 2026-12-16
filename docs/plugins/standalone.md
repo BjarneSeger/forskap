@@ -11,9 +11,8 @@ search and public Varlink calls.
 
 Build the [example CLI](../../sdk/go/README.md#standalone-cli) with Go 1.27.
 The example includes native and embedded build recipes.
-Use the matching daemon build for linking. The prototype uses the existing
-Varlink IDL. The [RC invocation contract](design.md#rc-invocation-contract)
-will change structured output for both backends. Direct execution always
+Use the matching daemon build for linking. Both backends use the
+[RC invocation contract](design.md#rc-invocation-contract) for structured output. Direct execution always
 returns a result. Only the daemon can return a queue receipt.
 
 - The native frontend supports static completion, full replacement snapshots,

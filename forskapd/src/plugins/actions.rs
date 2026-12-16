@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::{
-    Registry, cache,
+    Outcome, Registry, cache,
     error::{Error, Result},
     worker::Session,
 };
@@ -199,7 +199,7 @@ impl Registry {
         data: Value,
         offline: bool,
         mut warnings: Vec<String>,
-    ) -> Result<(Value, Vec<String>)> {
+    ) -> Result<(Outcome, Vec<String>)> {
         let action = cmd.action.as_ref().ok_or(Error::UnknownCommand)?;
         if offline && !action.queue {
             return Err(Error::InvalidArguments("action cannot be queued".into()));
@@ -267,13 +267,18 @@ impl Registry {
             match self.attempt(s, cmd, action, &mut entry, false).await? {
                 Attempt::Applied(result, effects) => {
                     warnings.extend(effects);
-                    return Ok((result, warnings));
+                    return Ok((Outcome::Result(result), warnings));
                 }
                 Attempt::Stopped(error) => return Err(error),
                 Attempt::Deferred => {}
             }
         }
-        Ok((json!({"queued":true,"id":entry.submission.id}), warnings))
+        Ok((
+            Outcome::Queued {
+                id: entry.submission.id,
+            },
+            warnings,
+        ))
     }
 
     async fn attempt(

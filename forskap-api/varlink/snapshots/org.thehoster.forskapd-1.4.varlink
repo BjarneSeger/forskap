@@ -532,6 +532,7 @@ method ListPlugins() -> (plugins: []PluginSummary)
 # The public command tree and an opaque revision. Since 1.4.
 method DescribePlugin(plugin: string) -> (descriptor: PluginDescriptor, revision: string)
 
-# Pass a command path without its namespace. A queued write returns
-# {"queued":true,"id":"..."} in result. Since 1.4.
-method InvokePlugin(plugin: string, command: []string, arguments: object, options: ?PluginInvokeOptions) -> (result: object, warnings: []string)
+type PluginReceipt (id: string)
+
+# Exactly one of result and queued is present. Since 1.4.
+method InvokePlugin(plugin: string, command: []string, arguments: object, options: ?PluginInvokeOptions) -> (result: ?object, queued: ?PluginReceipt, warnings: []string)

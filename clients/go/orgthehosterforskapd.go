@@ -279,6 +279,10 @@ type PluginInvokeOptions struct {
 
 type PluginErrorCode string
 
+type PluginReceipt struct {
+	Id string `json:"id"`
+}
+
 // The call fits the interface, but an argument's value is not acceptable (a
 // number that isn't positive, a malformed duration, a blank title, …): nothing
 // was sent to GitLab or stored. argument names it, a nested value by its path
@@ -1858,22 +1862,21 @@ func (m DescribePlugin_methods) Upgrade(ctx context.Context, c *varlink.Connecti
 	}, nil
 }
 
-// Pass a command path without its namespace. A queued write returns
-// {"queued":true,"id":"..."} in result. Since 1.4.
+// Exactly one of result and queued is present. Since 1.4.
 type InvokePlugin_methods struct{}
 
 func InvokePlugin() InvokePlugin_methods { return InvokePlugin_methods{} }
 
-func (m InvokePlugin_methods) Call(ctx context.Context, c *varlink.Connection, plugin_in_ string, command_in_ []string, arguments_in_ json.RawMessage, options_in_ *PluginInvokeOptions) (result_out_ json.RawMessage, warnings_out_ []string, err_ error) {
+func (m InvokePlugin_methods) Call(ctx context.Context, c *varlink.Connection, plugin_in_ string, command_in_ []string, arguments_in_ json.RawMessage, options_in_ *PluginInvokeOptions) (result_out_ *json.RawMessage, queued_out_ *PluginReceipt, warnings_out_ []string, err_ error) {
 	receive, err_ := m.Send(ctx, c, 0, plugin_in_, command_in_, arguments_in_, options_in_)
 	if err_ != nil {
 		return
 	}
-	result_out_, warnings_out_, _, err_ = receive(ctx)
+	result_out_, queued_out_, warnings_out_, _, err_ = receive(ctx)
 	return
 }
 
-func (m InvokePlugin_methods) Send(ctx context.Context, c *varlink.Connection, flags uint64, plugin_in_ string, command_in_ []string, arguments_in_ json.RawMessage, options_in_ *PluginInvokeOptions) (func(ctx context.Context) (json.RawMessage, []string, uint64, error), error) {
+func (m InvokePlugin_methods) Send(ctx context.Context, c *varlink.Connection, flags uint64, plugin_in_ string, command_in_ []string, arguments_in_ json.RawMessage, options_in_ *PluginInvokeOptions) (func(ctx context.Context) (*json.RawMessage, *PluginReceipt, []string, uint64, error), error) {
 	var in struct {
 		Plugin    string               `json:"plugin"`
 		Command   []string             `json:"command"`
@@ -1888,10 +1891,11 @@ func (m InvokePlugin_methods) Send(ctx context.Context, c *varlink.Connection, f
 	if err != nil {
 		return nil, err
 	}
-	return func(context.Context) (result_out_ json.RawMessage, warnings_out_ []string, flags uint64, err error) {
+	return func(context.Context) (result_out_ *json.RawMessage, queued_out_ *PluginReceipt, warnings_out_ []string, flags uint64, err error) {
 		var out struct {
-			Result   json.RawMessage `json:"result"`
-			Warnings []string        `json:"warnings"`
+			Result   *json.RawMessage `json:"result,omitempty"`
+			Queued   *PluginReceipt   `json:"queued,omitempty"`
+			Warnings []string         `json:"warnings"`
 		}
 		flags, err = receive(ctx, &out)
 		if err != nil {
@@ -1899,12 +1903,13 @@ func (m InvokePlugin_methods) Send(ctx context.Context, c *varlink.Connection, f
 			return
 		}
 		result_out_ = out.Result
+		queued_out_ = out.Queued
 		warnings_out_ = []string(out.Warnings)
 		return
 	}, nil
 }
 
-func (m InvokePlugin_methods) Upgrade(ctx context.Context, c *varlink.Connection, plugin_in_ string, command_in_ []string, arguments_in_ json.RawMessage, options_in_ *PluginInvokeOptions) (func(ctx context.Context) (result_out_ json.RawMessage, warnings_out_ []string, flags uint64, conn varlink.ReadWriterContext, err_ error), error) {
+func (m InvokePlugin_methods) Upgrade(ctx context.Context, c *varlink.Connection, plugin_in_ string, command_in_ []string, arguments_in_ json.RawMessage, options_in_ *PluginInvokeOptions) (func(ctx context.Context) (result_out_ *json.RawMessage, queued_out_ *PluginReceipt, warnings_out_ []string, flags uint64, conn varlink.ReadWriterContext, err_ error), error) {
 	var in struct {
 		Plugin    string               `json:"plugin"`
 		Command   []string             `json:"command"`
@@ -1919,10 +1924,11 @@ func (m InvokePlugin_methods) Upgrade(ctx context.Context, c *varlink.Connection
 	if err != nil {
 		return nil, err
 	}
-	return func(context.Context) (result_out_ json.RawMessage, warnings_out_ []string, flags uint64, conn varlink.ReadWriterContext, err error) {
+	return func(context.Context) (result_out_ *json.RawMessage, queued_out_ *PluginReceipt, warnings_out_ []string, flags uint64, conn varlink.ReadWriterContext, err error) {
 		var out struct {
-			Result   json.RawMessage `json:"result"`
-			Warnings []string        `json:"warnings"`
+			Result   *json.RawMessage `json:"result,omitempty"`
+			Queued   *PluginReceipt   `json:"queued,omitempty"`
+			Warnings []string         `json:"warnings"`
 		}
 		flags, conn, err = receive(ctx, &out)
 		if err != nil {
@@ -1930,6 +1936,7 @@ func (m InvokePlugin_methods) Upgrade(ctx context.Context, c *varlink.Connection
 			return
 		}
 		result_out_ = out.Result
+		queued_out_ = out.Queued
 		warnings_out_ = []string(out.Warnings)
 		return
 	}, nil
@@ -2231,12 +2238,14 @@ func (c *VarlinkCall) ReplyDescribePlugin(ctx context.Context, descriptor_ Plugi
 	return c.Reply(ctx, &out)
 }
 
-func (c *VarlinkCall) ReplyInvokePlugin(ctx context.Context, result_ json.RawMessage, warnings_ []string) error {
+func (c *VarlinkCall) ReplyInvokePlugin(ctx context.Context, result_ *json.RawMessage, queued_ *PluginReceipt, warnings_ []string) error {
 	var out struct {
-		Result   json.RawMessage `json:"result"`
-		Warnings []string        `json:"warnings"`
+		Result   *json.RawMessage `json:"result,omitempty"`
+		Queued   *PluginReceipt   `json:"queued,omitempty"`
+		Warnings []string         `json:"warnings"`
 	}
 	out.Result = result_
+	out.Queued = queued_
 	out.Warnings = []string(warnings_)
 	return c.Reply(ctx, &out)
 }
@@ -2371,8 +2380,7 @@ func (s *VarlinkInterface) DescribePlugin(ctx context.Context, c VarlinkCall, pl
 	return c.ReplyMethodNotImplemented(ctx, "org.thehoster.forskapd.DescribePlugin")
 }
 
-// Pass a command path without its namespace. A queued write returns
-// {"queued":true,"id":"..."} in result. Since 1.4.
+// Exactly one of result and queued is present. Since 1.4.
 func (s *VarlinkInterface) InvokePlugin(ctx context.Context, c VarlinkCall, plugin_ string, command_ []string, arguments_ json.RawMessage, options_ *PluginInvokeOptions) error {
 	return c.ReplyMethodNotImplemented(ctx, "org.thehoster.forskapd.InvokePlugin")
 }
@@ -3136,9 +3144,10 @@ method ListPlugins() -> (plugins: []PluginSummary)
 # The public command tree and an opaque revision. Since 1.4.
 method DescribePlugin(plugin: string) -> (descriptor: PluginDescriptor, revision: string)
 
-# Pass a command path without its namespace. A queued write returns
-# {"queued":true,"id":"..."} in result. Since 1.4.
-method InvokePlugin(plugin: string, command: []string, arguments: object, options: ?PluginInvokeOptions) -> (result: object, warnings: []string)
+type PluginReceipt (id: string)
+
+# Exactly one of result and queued is present. Since 1.4.
+method InvokePlugin(plugin: string, command: []string, arguments: object, options: ?PluginInvokeOptions) -> (result: ?object, queued: ?PluginReceipt, warnings: []string)
 `
 }
 

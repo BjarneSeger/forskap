@@ -166,7 +166,8 @@ async fn public_plugin_discovery_and_invocation() {
         .call()
         .await
         .unwrap();
-    assert_eq!(read.result, json!({}));
+    assert_eq!(read.result, Some(json!({})));
+    assert!(read.queued.is_none());
     assert!(read.warnings.is_empty());
     for options in [
         Value::Null,
@@ -211,8 +212,8 @@ async fn public_plugin_discovery_and_invocation() {
         Code::invalid_arguments,
     );
     let queued = submit(current.revision, args).call().await.unwrap();
-    assert_eq!(queued.result["queued"], true);
-    assert!(!queued.result["id"].as_str().unwrap().is_empty());
+    assert!(queued.result.is_none());
+    assert!(!queued.queued.unwrap().id.is_empty());
 
     admin
         .manage_plugin("disable".into(), "demo".into(), json!({}))

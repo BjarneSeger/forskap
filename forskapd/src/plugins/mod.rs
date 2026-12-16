@@ -157,6 +157,13 @@ impl Source {
     }
 }
 
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Outcome {
+    Result(Value),
+    Queued { id: String },
+}
+
 pub struct Registry {
     db: Database,
     records: Keyspace,

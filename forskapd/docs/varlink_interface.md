@@ -535,7 +535,7 @@ schema, each `inputs` entry names a result field. Look up its record schema in
 list unless `single` selects the first match or `null`. An `action` marks a
 write and `action.queue` says whether it accepts offline submission.
 
-### `InvokePlugin(plugin: string, command: []string, arguments: object, options: ?PluginInvokeOptions) -> (result: object, warnings: []string)`
+### `InvokePlugin(plugin: string, command: []string, arguments: object, options: ?PluginInvokeOptions) -> (result: ?object, queued: ?PluginReceipt, warnings: []string)`
 
 Send the path as `command` and key `arguments` by argument name. Use booleans
 for flags (nonempty `long` and empty `value`) and strings for everything else.
@@ -554,8 +554,8 @@ An omitted or null option uses its default.
   alone to request fresh data. Check `missing_coverage` and `sync_failed`
   separately and show any successful reply's `warnings` alongside the result.
 - An action normally tries to execute immediately. Use `offline` to queue
-  an eligible write. A queued write returns `{"queued":true,"id":"..."}`
-  in `result`. Immediate success returns the command result. An execution
+  an eligible write. A queued write returns `{"queued":{"id":"..."},"warnings":[]}`.
+  Immediate success returns `result` and `warnings`. An execution
   error can leave the outcome unknown. Verify it before resubmitting.
 
 ## Writing (queued when GitLab is away)

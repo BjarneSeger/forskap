@@ -3,8 +3,8 @@ module github.com/BjarneSeger/forskap/sdk/go/standalone
 go 1.27.0
 
 require (
-	github.com/BjarneSeger/forskap/clients/go v0.0.0
-	github.com/BjarneSeger/forskap/sdk/go v0.0.0
+	github.com/BjarneSeger/forskap/clients/go v1.4.0-rc.1
+	github.com/BjarneSeger/forskap/sdk/go v0.1.0-rc.1
 	github.com/goccy/go-yaml v1.19.2
 	github.com/mittwald/cli-kit v0.16.0
 	github.com/spf13/cobra v1.10.2

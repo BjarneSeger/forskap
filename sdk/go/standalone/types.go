@@ -2,7 +2,7 @@
 package standalone
 
 import (
-	"encoding/json"
+	client "github.com/BjarneSeger/forskap/clients/go"
 	"time"
 
 	sdk "github.com/BjarneSeger/forskap/sdk/go"
@@ -14,10 +14,7 @@ type invocation struct {
 	Standalone, RequireDaemon, Offline, Refresh bool
 	Output                                      string
 }
-type commandReply struct {
-	Result   json.RawMessage
-	Warnings []string
-}
+type commandReply = client.PluginResult
 type localSession struct {
 	Account     string
 	Credentials map[string]string

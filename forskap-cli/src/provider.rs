@@ -322,20 +322,31 @@ pub async fn run(plugin: Descriptor, root: &ArgMatches) -> Result<()> {
         }
     }
     let reply = reply.map_err(|e| friendly("InvokePlugin", e))?;
-    for warning in reply.warnings {
-        eprintln!("warning: {warning}");
+    let valid = match (&reply.result, &reply.queued) {
+        (Some(result), None) => result.is_object(),
+        (None, Some(receipt)) => {
+            !receipt.id.is_empty() && cmd.action.as_ref().is_some_and(|a| a.queue)
+        }
+        _ => false,
+    };
+    anyhow::ensure!(
+        valid,
+        "invalid plugin reply, expected a result or queue receipt"
+    );
+    for warning in &reply.warnings {
+        eprintln!("warning: {}", warning.escape_debug());
     }
-    output::emit(format, &reply.result, |data| {
-        if cmd.action.as_ref().is_some_and(|action| action.queue)
-            && data["queued"] == true
-            && let Some(id) = data["id"].as_str()
-        {
+    output::emit(format, &reply, |reply| {
+        if let Some(receipt) = &reply.queued {
             return outln!(
                 "Queued action {} (see `forskap queue list`)",
-                id.escape_debug()
+                receipt.id.escape_debug()
             );
         }
-        widgets::render(&cmd.widgets, data)
+        widgets::render(
+            &cmd.widgets,
+            reply.result.as_ref().context("missing plugin result")?,
+        )
     })
 }
 

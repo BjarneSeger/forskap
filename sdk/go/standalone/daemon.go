@@ -145,11 +145,11 @@ func (a *app) remote(ctx context.Context, s state, in invocation) (commandReply,
 	opts := client.PluginInvokeOptions{Revision: &info.Guard, Offline: &in.Offline, Refresh: &in.Refresh}
 	out, err := c.InvokePlugin(ctx, a.m.Name, in.Command.Path, args, &opts)
 	var failure *client.PluginError
-	if len(out.Result) == 0 && err == nil {
-		err = errors.New("empty daemon reply")
+	if out.Queued != nil && (in.Command.Action == nil || !in.Command.Action.Queue) {
+		err = errors.New("unexpected queue receipt")
 	}
 	if err != nil && in.Command.Action != nil && !errors.As(err, &failure) {
 		return commandReply{}, fmt.Errorf("write outcome unknown, check the service and queue before retrying: %w", err)
 	}
-	return commandReply{Result: out.Result, Warnings: out.Warnings}, err
+	return out, err
 }

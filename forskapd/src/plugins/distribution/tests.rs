@@ -138,7 +138,7 @@ async fn bad_updates_preserve_a_runnable_installation_across_restart() -> Result
         r.invoke("demo", &["ping".into()], json!({}), json!({}))
             .await?
             .0,
-        json!({"ok":true})
+        crate::plugins::Outcome::Result(json!({"ok":true}))
     );
     Ok(())
 }

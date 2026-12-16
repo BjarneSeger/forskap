@@ -7,6 +7,13 @@ described on the [releases page](https://github.com/BjarneSeger/forskap/releases
 
 ## Unreleased
 
+### Added
+
+- Install experimental v0 Wasm sources for background sync, offline reads
+  and queued writes. Build a standalone CLI from the same Go definition.
+- Discover and invoke plugin commands through Varlink 1.4.0-rc.1.
+  Structured plugin output includes warnings and either a result or a queue receipt.
+
 ## 1.2.2 - 2026-12-09
 
 ### Fixed

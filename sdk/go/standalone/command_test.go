@@ -77,7 +77,7 @@ func TestFrontendInvocation(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(calls, []invocation{tc.want}) {
 				t.Fatalf("got %+v, %v", calls, err)
 			}
-			if stderr != "warning: stale data\n" || strings.Contains(out, "stale") || !strings.Contains(out, "rows") {
+			if stderr != "warning: stale data\n" || strings.Contains(out, "stale") != (tc.want.Output != "text") || !strings.Contains(out, "rows") {
 				t.Fatalf("stdout %q, stderr %q", out, stderr)
 			}
 		})

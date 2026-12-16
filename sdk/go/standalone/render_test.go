@@ -97,7 +97,7 @@ func TestFrontendReceiptsAndSummaries(t *testing.T) {
 	spec := sdk.Command{Action: &sdk.Action{Queue: true}, Widgets: []sdk.Widget{{Kind: "summary", Label: "Order {orderId}: {amount} × {article}"}}}
 	for _, tc := range []struct{ data, want string }{
 		{`{"orderId":12,"amount":3,"article":"tea\n\u001b"}`, "Order 12: 3 × tea  \n"},
-		{`{"queued":true,"id":"action-1"}`, "Queued action action-1 (see `forskap queue list`)\n"},
+		{`{"queued":true,"id":"action-1","orderId":1,"amount":1,"article":"tea"}`, "Order 1: 1 × tea\n"},
 	} {
 		var out bytes.Buffer
 		if err := render(&out, format.Text, spec, json.RawMessage(tc.data)); err != nil || out.String() != tc.want {

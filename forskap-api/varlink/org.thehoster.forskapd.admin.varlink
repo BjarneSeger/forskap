@@ -151,4 +151,7 @@ error PluginError(code: PluginErrorCode, message: string)
 method ManagePlugin(action: string, plugin: string, options: object) -> (result: object)
 method ListPlugins() -> (plugins: []object)
 method DescribePlugin(plugin: string) -> (descriptor: object, revision: string)
-method InvokePlugin(plugin: string, command: []string, arguments: object, options: object) -> (result: object, warnings: []string)
+type PluginReceipt (id: string)
+
+# Exactly one of result and queued is present. Since 1.4.
+method InvokePlugin(plugin: string, command: []string, arguments: object, options: object) -> (result: ?object, queued: ?PluginReceipt, warnings: []string)

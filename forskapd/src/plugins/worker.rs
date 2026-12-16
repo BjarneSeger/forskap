@@ -301,7 +301,7 @@ impl Registry {
         path: &[String],
         mut args: Value,
         options: Value,
-    ) -> Result<(Value, Vec<String>)> {
+    ) -> Result<(super::Outcome, Vec<String>)> {
         let s = self.session(self.get(name)?)?;
         let options: InvokeOptions =
             serde_json::from_value(options).map_err(Error::InvalidOptions)?;
@@ -380,7 +380,7 @@ impl Registry {
             }
         }
         self.check(&s)?;
-        Ok((result, warnings))
+        Ok((super::Outcome::Result(result), warnings))
     }
 
     pub(super) fn status(&self, name: &str) -> Result<Status> {

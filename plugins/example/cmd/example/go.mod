@@ -4,12 +4,12 @@ go 1.27.0
 
 require (
 	github.com/BjarneSeger/forskap/plugins/example v0.0.0
-	github.com/BjarneSeger/forskap/sdk/go/standalone v0.0.0
+	github.com/BjarneSeger/forskap/sdk/go/standalone v0.1.0-rc.1
 )
 
 require (
-	github.com/BjarneSeger/forskap/clients/go v0.0.0 // indirect
-	github.com/BjarneSeger/forskap/sdk/go v0.0.0 // indirect
+	github.com/BjarneSeger/forskap/clients/go v1.4.0-rc.1 // indirect
+	github.com/BjarneSeger/forskap/sdk/go v0.1.0-rc.1 // indirect
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
 	github.com/danieljoos/wincred v1.2.3 // indirect
 	github.com/goccy/go-yaml v1.19.2 // indirect

@@ -2449,9 +2449,8 @@ healthy
         assert_eq!(facts.version.as_deref(), Some("0.0.1"));
         assert_eq!(facts.api_version.as_deref(), Some(API_VERSION));
 
-        // A patch apart: a fix to a binding alone, the same interface.
-        let (minor, _) = API_VERSION.rsplit_once('.').unwrap();
-        let patched = format!("{minor}.99");
+        // Build metadata does not change compatibility, even for an RC.
+        let patched = format!("{API_VERSION}+build.99");
         let answers = of_version(VERSION, Answer::Got(Some(patched.clone())));
         let daemon = report(&answers).checks.daemon;
         assert_eq!(daemon.level, Level::Ok, "{patched}");

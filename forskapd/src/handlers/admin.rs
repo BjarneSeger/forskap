@@ -102,7 +102,12 @@ impl VarlinkInterface for Handlers {
             return plugin_failure(call, crate::plugins::Error::Unavailable);
         };
         match registry.invoke(&plugin, &command, arguments, options).await {
-            Ok((result, warnings)) => call.reply(result, warnings),
+            Ok((crate::plugins::Outcome::Result(result), warnings)) => {
+                call.reply(Some(result), None, warnings)
+            }
+            Ok((crate::plugins::Outcome::Queued { id }, warnings)) => {
+                call.reply(None, Some(admin::PluginReceipt { id }), warnings)
+            }
             Err(error) => plugin_failure(call, error),
         }
     }

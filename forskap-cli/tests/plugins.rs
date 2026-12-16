@@ -120,9 +120,9 @@ fn reply(request: &Value) -> Value {
         }
         "InvokePlugin" if params["command"] == json!(["add", "booking"]) => {
             if params["options"]["offline"] == true {
-                json!({"result":{"queued":true,"id":"action-1"},"warnings":[]})
+                json!({"queued":{"id":"action-1"},"warnings":[]})
             } else {
-                json!({"result":{"menu":"soup"},"warnings":["fixture token save failed"]})
+                json!({"result":{"menu":"soup","queued":true,"id":"service-id"},"warnings":["fixture token save failed"]})
             }
         }
         "InvokePlugin" => json!({"result":{"rows":[1]},"warnings":["stale data"]}),
@@ -318,7 +318,7 @@ fn nested_commands_use_declared_arguments_and_pin_the_revision() {
     ]);
     assert_eq!(
         serde_json::from_str::<Value>(&stdout(&out)).unwrap(),
-        json!({"rows":[1]})
+        json!({"result":{"rows":[1]},"warnings":["stale data"]})
     );
     assert!(String::from_utf8_lossy(&out.stderr).contains("stale data"));
     assert_eq!(
@@ -476,7 +476,7 @@ fn actions_use_public_calls_and_queue_without_query_flags() {
     let (out, _) = run(&["demo", "add", "booking", "2", "--offline", "-o", "json"]);
     assert_eq!(
         serde_json::from_str::<Value>(&stdout(&out)).unwrap(),
-        json!({"queued":true,"id":"action-1"})
+        json!({"queued":{"id":"action-1"},"warnings":[]})
     );
     let (out, calls) = run(&["demo", "add", "booking", "2"]);
     assert_eq!(stdout(&out).trim(), "Booked soup");

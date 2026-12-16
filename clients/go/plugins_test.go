@@ -100,6 +100,21 @@ func TestPublicPluginClient(t *testing.T) {
 	}
 	request("InvokePlugin", `{"plugin":"demo","command":["add","item"],"arguments":{}}`)
 
+	for _, data := range []string{
+		`{"result":{},"queued":{"id":"a"}}`, `{}`, `{"result":[]}`, `{"queued":{"id":""}}`,
+	} {
+		reply(`{"parameters":` + data + `}`)
+		if _, err := client.InvokePlugin(ctx, "demo", command.Path, nil, nil); err == nil {
+			t.Fatalf("accepted %s", data)
+		}
+		request("InvokePlugin", `{"plugin":"demo","command":["add","item"],"arguments":{}}`)
+	}
+	reply(`{"parameters":{"queued":{"id":"a"},"warnings":[]}}`)
+	receipt, err := client.InvokePlugin(ctx, "demo", command.Path, nil, nil)
+	if err != nil || receipt.Queued == nil || receipt.Queued.Id != "a" || receipt.Result != nil {
+		t.Fatalf("receipt %+v %v", receipt, err)
+	}
+	request("InvokePlugin", `{"plugin":"demo","command":["add","item"],"arguments":{}}`)
 	reply(`{"error":"org.thehoster.forskapd.PluginError","parameters":{"code":"stale_descriptor","message":"changed"}}`)
 	offline := true
 	options := &forskap.PluginInvokeOptions{Revision: &description.Revision, Offline: &offline}

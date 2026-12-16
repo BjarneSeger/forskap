@@ -113,7 +113,7 @@ impl Daemon {
                 .output()
                 .unwrap();
             if out.status.success() {
-                return serde_json::from_slice(&out.stdout).unwrap();
+                return serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].take();
             }
             assert!(
                 self.child.try_wait().unwrap().is_none(),
@@ -247,7 +247,7 @@ fn example_plugin_lifecycle() {
     );
     check_varlink(&daemon.dir.path().join("demo.sock"), items);
     assert_eq!(
-        daemon.json(&["example", "get", "item", "beta"]),
+        daemon.json(&["example", "get", "item", "beta"])["result"],
         json!({"item": {"name": "beta", "state": "closed", "points": 5}})
     );
     assert_eq!(

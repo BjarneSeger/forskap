@@ -128,9 +128,13 @@ async fn login(r: &Registry, user: &str) -> Result<Value> {
 
 async fn list(r: &Registry, refresh: bool) -> Result<Value> {
     let options = json!({"refresh":refresh,"offline":!refresh});
-    Ok(r.invoke("demo", &["list".into()], json!({}), options)
+    let (Outcome::Result(data), _) = r
+        .invoke("demo", &["list".into()], json!({}), options)
         .await?
-        .0)
+    else {
+        panic!("queued a read")
+    };
+    Ok(data)
 }
 
 fn rejected<T: std::fmt::Debug>(result: Result<T>, code: Code) {

@@ -170,7 +170,7 @@ func TestStandaloneSmoke(t *testing.T) {
 		t.Helper()
 		var got, want any
 		smokeCheck(t, json.Unmarshal([]byte(data), &got))
-		smokeCheck(t, json.Unmarshal([]byte(`{"items":[{"name":"gamma","state":"open","points":8},{"name":"delta","state":"open","points":3}]}`), &want))
+		smokeCheck(t, json.Unmarshal([]byte(`{"result":{"items":[{"name":"gamma","state":"open","points":8},{"name":"delta","state":"open","points":3}]},"warnings":[]}`), &want))
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("unexpected items: %s", data)
 		}
