@@ -398,7 +398,7 @@ async fn late_fetch_cannot_commit_after_login_or_grant_revocation() -> Result<()
     login(&r, "alice").await?;
     let bob = json!({"guard": info(&r).await?["guard"], "credentials":{"userid":"bob","password":"secret"}});
     // Queue Bob first, then let the fetch snapshot Alice before releasing the lock.
-    let admin = r.administration.lock().await;
+    let admin = r.administer("demo").await;
     let (changed, late, ()) =
         tokio::join!(biased; r.manage("login", "demo", bob), list(&r, true), async { drop(admin) });
     changed?;
@@ -407,7 +407,7 @@ async fn late_fetch_cannot_commit_after_login_or_grant_revocation() -> Result<()
     login(&r, "alice").await?;
     rejected(list(&r, false).await, Code::missing_coverage);
 
-    let admin = r.administration.lock().await;
+    let admin = r.administer("demo").await;
     let (late, ()) = tokio::join!(biased; list(&r, true), async {
         configure(&r, json!({"permissions":{"credentials":[]}}));
         drop(admin);

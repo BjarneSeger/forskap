@@ -225,6 +225,12 @@ pub fn manifest(m: &Manifest) -> Result<()> {
                 j.name
             )));
         }
+        if j.max_days.max(j.window_days).max(j.recent_days) > super::MAX_DAYS {
+            return Err(Error::InvalidManifest(format!(
+                "sync windows cannot exceed {} days",
+                super::MAX_DAYS
+            )));
+        }
         if j.max_days != 0 && j.window_days > j.max_days {
             return Err(Error::InvalidManifest("sync window exceeds maximum".into()));
         }

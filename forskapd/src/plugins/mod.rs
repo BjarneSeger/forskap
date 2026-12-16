@@ -171,7 +171,7 @@ pub struct Registry {
     artifacts: Keyspace,
     cache: cache::Cache,
     current: RwLock<BTreeMap<String, Arc<Source>>>,
-    administration: Mutex<()>,
+    administration: std::sync::Mutex<BTreeMap<String, std::sync::Weak<Mutex<()>>>>,
     keychain: Keychain,
     config: SharedConfig,
     wake: Arc<Notify>,
@@ -236,11 +236,26 @@ impl Registry {
             artifacts,
             cache: cache::Cache::open(db)?,
             current: RwLock::new(current),
-            administration: Mutex::new(()),
+            administration: Default::default(),
             keychain,
             config,
             wake: Arc::default(),
         }))
+    }
+
+    // A replacement and the previous writer must share a lock, even across uninstall.
+    async fn administer(&self, name: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = {
+            let mut active = self.administration.lock().unwrap();
+            active.retain(|_, v| v.strong_count() > 0);
+            let slot = active.entry(name.to_owned()).or_default();
+            slot.upgrade().unwrap_or_else(|| {
+                let lock = Arc::new(Mutex::new(()));
+                *slot = Arc::downgrade(&lock);
+                lock
+            })
+        };
+        lock.lock_owned().await
     }
 
     fn get(&self, name: &str) -> Result<Arc<Source>> {
@@ -316,16 +331,15 @@ impl Registry {
         }
         match action {
             "status" => return Ok(serde_json::to_value(self.status(name)?)?),
+            "queue" => return Ok(serde_json::to_value(self.queue_status(name)?)?),
+            "retry" | "dismiss" => return self.manage_action(action, name, &options).await,
             "complete" => return self.complete(name, &options),
             "search" => return self.search(&options),
             "preview" | "install" => return self.install(action, name, options).await,
             "update" | "rollback" => return self.distribution(action, name, options).await,
             _ => {}
         }
-        let _admin = self.administration.lock().await;
-        if matches!(action, "queue" | "retry" | "dismiss") {
-            return self.manage_queue(action, name, &options);
-        }
+        let _admin = self.administer(name).await;
         let s = self.get(name)?;
         let mut saved = s.installation.clone();
         let permissions = self.overrides(name).permissions;
@@ -385,7 +399,7 @@ impl Registry {
                 saved.account = None;
             }
             "remove" => {
-                self.manage_queue(action, name, &options)?;
+                self.check_queue_removal(name, &options)?;
                 if options["credentials"] == true {
                     if saved.link.is_some() && saved.account.is_some() {
                         self.logout(&s).await?;

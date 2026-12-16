@@ -26,7 +26,7 @@ const MAX_ERROR: usize = 4096;
 type Headers = BTreeMap<String, Vec<String>>;
 type Result<T> = std::result::Result<T, Error>;
 
-fn encode(value: &impl Serialize, label: &'static str) -> Result<Vec<u8>> {
+pub(crate) fn encode(value: &impl Serialize, label: &'static str) -> Result<Vec<u8>> {
     struct Bounded(Vec<u8>);
     impl io::Write for Bounded {
         fn write(&mut self, data: &[u8]) -> io::Result<usize> {
@@ -413,10 +413,10 @@ impl Plugin {
                 wasi,
                 transport,
                 limits: StoreLimitsBuilder::new()
-                    .memory_size(128 << 20)
+                    .memory_size(forskap_plugin::MAX_MEMORY)
                     .memories(1)
-                    .tables(2)
-                    .table_elements(100_000)
+                    .tables(forskap_plugin::MAX_TABLES)
+                    .table_elements(forskap_plugin::MAX_TABLE_ELEMENTS)
                     .build(),
             },
         );

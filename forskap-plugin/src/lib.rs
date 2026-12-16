@@ -13,6 +13,10 @@ pub use validate::{identity_fields, manifest as validate_manifest};
 
 pub const MAX_ARTIFACT: usize = 48 << 20;
 pub const MAX_MESSAGE: usize = 8 << 20;
+pub const MAX_MEMORY: usize = 128 << 20;
+pub const MAX_TABLE_ELEMENTS: usize = 100_000;
+pub const MAX_TABLES: usize = 2;
+pub const MAX_DAYS: u32 = 3660;
 pub const PROTOCOL: &str = "v0";
 const MANIFEST: &str = "forskap.manifest";
 type Result<T> = std::result::Result<T, Error>;
@@ -21,6 +25,8 @@ type Result<T> = std::result::Result<T, Error>;
 pub enum Error {
     #[error("expected a WebAssembly module")]
     NotModule,
+    #[error("initial Wasm memory or table exceeds plugin limits")]
+    InitialSize,
     #[error("invalid plugin module: {0}")]
     Parse(#[from] wasmparser::BinaryReaderError),
     #[error("expected a WASI command exporting _start() with no arguments or results")]
@@ -52,7 +58,9 @@ impl Error {
             Self::NotModule | Self::Parse(_) | Self::MissingEntryPoint | Self::MissingMemory => {
                 Code::invalid_artifact
             }
-            Self::ArtifactTooLarge | Self::ManifestTooLarge => Code::limit_exceeded,
+            Self::InitialSize | Self::ArtifactTooLarge | Self::ManifestTooLarge => {
+                Code::limit_exceeded
+            }
             _ => Code::invalid_manifest,
         }
     }
@@ -71,16 +79,37 @@ fn manifest_section(bytes: &[u8]) -> Result<Option<&[u8]>> {
     }
     let mut section = None;
     for payload in Parser::new(0).parse_all(bytes) {
-        if let Payload::CustomSection(custom) = payload?
-            && custom.name() == MANIFEST
-        {
-            if section.is_some() {
-                return Err(Error::DuplicateManifest);
+        match payload? {
+            Payload::MemorySection(memories) => {
+                if memories.count() > 1 {
+                    return Err(Error::InitialSize);
+                }
+                for memory in memories {
+                    if memory?.initial > (MAX_MEMORY >> 16) as u64 {
+                        return Err(Error::InitialSize);
+                    }
+                }
             }
-            if custom.data().len() > MAX_MESSAGE {
-                return Err(Error::ManifestTooLarge);
+            Payload::TableSection(tables) => {
+                if tables.count() > MAX_TABLES as u32 {
+                    return Err(Error::InitialSize);
+                }
+                for table in tables {
+                    if table?.ty.initial > MAX_TABLE_ELEMENTS as u64 {
+                        return Err(Error::InitialSize);
+                    }
+                }
             }
-            section = Some(custom.data());
+            Payload::CustomSection(custom) if custom.name() == MANIFEST => {
+                if section.is_some() {
+                    return Err(Error::DuplicateManifest);
+                }
+                if custom.data().len() > MAX_MESSAGE {
+                    return Err(Error::ManifestTooLarge);
+                }
+                section = Some(custom.data());
+            }
+            _ => {}
         }
     }
     Ok(section)

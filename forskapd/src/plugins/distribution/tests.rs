@@ -111,7 +111,17 @@ async fn bad_updates_preserve_a_runnable_installation_across_restart() -> Result
         bytes[offset] = b'x';
         bytes
     };
+    let mut huge = module(manifest(2));
+    let offset = huge.windows(5).position(|w| w == [5, 3, 1, 0, 1]).unwrap();
+    // Request 2049 Wasm pages, one above the limit.
+    huge.splice(offset..offset + 5, [5, 4, 1, 0, 0x81, 0x10]);
+    let mut wide = manifest(2);
+    wide["jobs"] = json!([{"name":"sync","handler":"fetch","window_days":u32::MAX,"interval_secs":1,
+        "outputs":[{"resource":"items","mode":"replace"}]}]);
+    wide["resources"] = json!([{"name":"items","keys":["id"],"fields":{"id":"string"}}]);
     for bad in [
+        huge,
+        module(wide),
         module(manifest(2))[..25].to_vec(),
         module(wrong),
         module(unsupported),
@@ -472,5 +482,41 @@ async fn login_changes_override_explicit_reuse_and_require_a_breaking_release() 
         f.r.session(f.r.get("demo")?),
         Err(Error::LoginRequired)
     ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn corrupt_active_slot_can_only_restore_verified_rollback() -> Result<()> {
+    let f = Fixture::new()?;
+    f.automatic().await?;
+    fs::write(&f.path, module(manifest(2))).unwrap();
+    f.automatic().await?;
+    f.r.artifacts.insert("demo", b"corrupt")?;
+    let r = Registry::open(&f.r.db, f.r.keychain.clone(), f.r.config.clone())?;
+    assert!(r.get("demo").is_err());
+    let p = r.manage("rollback", "demo", json!({})).await?;
+    r.manage(
+        "rollback",
+        "demo",
+        json!({"approve":true,"approval":p["approval"],"revision":p["revision"]}),
+    )
+    .await?;
+    assert_eq!(r.describe("demo")?.0["version"], "1.0.1");
+    assert!(r.artifacts.get(previous_key("demo"))?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn unrelated_namespace_does_not_block_administration() -> Result<()> {
+    let f = Fixture::new()?;
+    f.automatic().await?;
+    let _busy = f.r.administer("busy").await;
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        f.r.manage("disable", "demo", json!({})),
+    )
+    .await
+    .unwrap()?;
+    assert!(!f.r.get("demo")?.installation.enabled);
     Ok(())
 }

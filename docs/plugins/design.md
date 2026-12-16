@@ -66,9 +66,13 @@ for the protocol. Keep transport details behind the SDK.
 
 Only granted authentication, fetch and execution handlers can use host HTTP.
 Retain the existing per-hop origin checks, 4 MiB HTTP body limit and 8 MiB
-wire message limit. Bound invocation inputs and outputs too. Report which
-limit failed and discard incomplete fetches. Paginated HTTP can still produce
-an oversized combined result. Prefer narrower job scopes before adding streaming.
+wire message limit. The daemon also limits combined input rows to 8 MiB
+before projection and checks the final encoded result. A module can use
+128 MiB of linear memory and two tables of up to 100,000 elements each.
+
+Date windows cover at most 3,660 days. Dependent jobs can plan up to 1,024
+partitions and 100,000 configured window days across those partitions.
+Explicit refreshes commit parent rows before planning their children.
 
 ## Background sync and reads
 

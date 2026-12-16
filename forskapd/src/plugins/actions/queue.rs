@@ -14,8 +14,7 @@ struct Selection {
 }
 
 impl Registry {
-    // The administration lock serializes allocation and insertion. The random
-    // suffix keeps IDs unique even after the queue empties or the clock moves.
+    // One writer per plugin preserves order. Random suffixes separate concurrent plugins.
     pub(super) fn action_id(&self) -> Result<String> {
         let sequence = match self.actions.last_key_value() {
             None => 0,
@@ -130,60 +129,67 @@ impl Registry {
         Ok(status)
     }
 
-    pub(in crate::plugins) fn manage_queue(
+    pub(in crate::plugins) fn check_queue_removal(
+        &self,
+        name: &str,
+        options: &Value,
+    ) -> Result<()> {
+        if let Some(policy) = options.get("queue") {
+            if policy != "keep" && policy != "discard" {
+                return Err(Error::InvalidArguments(
+                    "expected queue keep or discard".into(),
+                ));
+            }
+        } else {
+            for row in self.entries() {
+                if row?.plugin == name {
+                    return Err(Error::InvalidArguments(
+                        "outstanding actions require queue keep or discard".into(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::plugins) async fn manage_action(
         &self,
         action: &str,
         name: &str,
         options: &Value,
     ) -> Result<Value> {
-        match action {
-            "queue" => Ok(serde_json::to_value(self.queue_status(name)?)?),
-            "remove" => {
-                if let Some(policy) = options.get("queue") {
-                    if policy != "keep" && policy != "discard" {
-                        return Err(Error::InvalidArguments(
-                            "expected queue keep or discard".into(),
-                        ));
-                    }
-                } else {
-                    for row in self.entries() {
-                        if row?.plugin == name {
-                            return Err(Error::InvalidArguments(
-                                "outstanding actions require queue keep or discard".into(),
-                            ));
-                        }
-                    }
-                }
-                Ok(json!({}))
-            }
-            "retry" | "dismiss" => {
-                let Selection { id, confirm } =
-                    Selection::deserialize(options).map_err(Error::InvalidOptions)?;
-                if id.len() != 48 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
-                    return Err(Error::InvalidArguments("invalid action ID".into()));
-                }
-                let mut entry = self
-                    .load_action(&id)?
-                    .filter(|e| e.submission.id == id && (name.is_empty() || name == e.plugin))
-                    .ok_or_else(|| Error::InvalidArguments("unknown queued action".into()))?;
-                if action == "dismiss" {
-                    self.delete_action(&id)?;
-                } else {
-                    if entry.state() == ActionState::Uncertain && !confirm {
-                        return Err(Error::InvalidArguments(
-                            "action may have committed; confirm retry".into(),
-                        ));
-                    }
-                    self.available(&entry)?;
-                    entry.window_start = self.now().timestamp();
-                    entry.retry_at = entry.window_start;
-                    entry.delay = 0;
-                    entry.problem = None;
-                    self.save_action(&entry)?;
-                }
-                Ok(json!({"id":id}))
-            }
-            _ => Err(Error::InvalidArguments("unknown queue operation".into())),
+        let Selection { id, confirm } =
+            Selection::deserialize(options).map_err(Error::InvalidOptions)?;
+        if id.len() != 48 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err(Error::InvalidArguments("invalid action ID".into()));
         }
+        let unknown = || Error::InvalidArguments("unknown queued action".into());
+        let owner = self
+            .load_action(&id)?
+            .filter(|e| name.is_empty() || name == e.plugin)
+            .ok_or_else(unknown)?
+            .plugin;
+        let _admin = self.administer(&owner).await;
+        // The worker may have completed the action while we waited.
+        let mut entry = self
+            .load_action(&id)?
+            .filter(|e| e.submission.id == id && e.plugin == owner)
+            .ok_or_else(unknown)?;
+        if action == "dismiss" {
+            self.delete_action(&id)?;
+        } else {
+            if entry.state() == ActionState::Uncertain && !confirm {
+                return Err(Error::InvalidArguments(
+                    "action may have committed; confirm retry".into(),
+                ));
+            }
+            self.available(&entry)?;
+            entry.window_start = self.now().timestamp();
+            entry.retry_at = entry.window_start;
+            entry.delay = 0;
+            entry.problem = None;
+            self.save_action(&entry)?;
+        }
+        Ok(json!({"id":id}))
     }
 }

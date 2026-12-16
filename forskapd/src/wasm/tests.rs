@@ -404,3 +404,19 @@ async fn timeout_includes_pending_imports() {
     assert!(matches!(error, Error::TimedOut(_)));
     assert_eq!(error.to_string(), "provider timed out");
 }
+
+#[tokio::test]
+async fn guest_error_content_is_discarded_before_caching_or_logging() {
+    let plugin = Plugin::from_bytes(reply(r#"{"error":"private-token-123"}"#));
+    let err = plugin
+        .call(
+            "fetch",
+            "sync",
+            serde_json::json!({"credentials":{"token":"private-token-123"}}),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.to_string(), "plugin handler failed");
+    assert!(!format!("{err:?}").contains("private-token-123"));
+}

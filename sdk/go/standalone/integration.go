@@ -100,6 +100,16 @@ func (a *app) install(ctx context.Context) (err error) {
 type operation func(context.Context, state) error
 
 func (a *app) management(name, about string, fn operation) *cobra.Command {
+	return a.lockedCommand(name, about, func(ctx context.Context) error {
+		s, err := a.state()
+		if err != nil {
+			return err
+		}
+		return fn(ctx, s)
+	})
+}
+
+func (a *app) lockedCommand(name, about string, fn func(context.Context) error) *cobra.Command {
 	return &cobra.Command{Use: name, Short: about, Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
 		for _, flag := range []string{"offline", "refresh", "standalone", "require-daemon"} {
 			if c.Flags().Changed(flag) {
@@ -111,24 +121,22 @@ func (a *app) management(name, about string, fn operation) *cobra.Command {
 			return err
 		}
 		defer closeQuietly(f)
-		if name == "reset" {
-			if err := confirm("Start with a fresh private login? The previous login and any daemon link will remain untouched."); err != nil {
-				return err
-			}
-			return a.save(state{LoginID: idString(), Schema: schema(a.m)})
-		}
-		s, err := a.state()
-		if err != nil {
-			return err
-		}
-		return fn(c.Context(), s)
+		return fn(c.Context())
 	}}
+}
+
+// Recovery must work even when the previous schema cannot be loaded.
+func (a *app) reset(context.Context) error {
+	if err := confirm("Start with a fresh private login? The previous login and any daemon link will remain untouched."); err != nil {
+		return err
+	}
+	return a.save(state{LoginID: idString(), Schema: schema(a.m)})
 }
 
 func (a *app) integration() *cobra.Command {
 	group := &cobra.Command{Use: "integration", Short: "Manage background sync with forskapd"}
 	group.AddCommand(a.management("enable", "Link to the installed plugin", a.enable),
-		a.management("reset", "Recover with a fresh private login", nil),
+		a.lockedCommand("reset", "Recover with a fresh private login", a.reset),
 		a.management("disable", "Detach forskapd and retain the standalone login", a.disable),
 		a.management("status", "Show the current connection", a.status))
 	return group
@@ -143,7 +151,7 @@ func (a *app) status(ctx context.Context, s state) error {
 	if err != nil {
 		return err
 	}
-	if info.Binding != s.Binding {
+	if !matchesLink(s, info) {
 		return errors.New("link changed or incomplete, check integration enable or disable")
 	}
 	fmt.Printf("Linked to %s (%s), account %q\n", a.m.Name, info.Revision, info.Account)

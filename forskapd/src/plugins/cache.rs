@@ -55,6 +55,12 @@ struct Row<T = Value> {
     value: T,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum RefreshStage {
+    Roots,
+    Children,
+}
+
 pub struct Plan {
     pub job: String,
     key: String,
@@ -331,6 +337,13 @@ impl Cache {
                         || Window::ending(today, root.window_days)?
                             .contains(row_date(output, &row.value)?))
                 {
+                    if rows.len() >= 1024 || (rows.len() + 1) * (job.window_days as usize) > 100_000
+                    {
+                        return Err(crate::wasm::Error::LimitExceeded(
+                            "too many dependent partitions",
+                        )
+                        .into());
+                    }
                     rows.push(Some((k, row.value)));
                 }
             }
@@ -424,6 +437,7 @@ impl Cache {
 
     pub fn refresh(
         &self,
+        stage: RefreshStage,
         scope: &str,
         manifest: &Manifest,
         cmd: &Command,
@@ -435,6 +449,11 @@ impl Cache {
         let mut seen = BTreeSet::new();
         for input in &cmd.inputs {
             let (job, _) = producer(manifest, &input.resource)?;
+            let job = match (stage, job.foreach.is_empty()) {
+                (RefreshStage::Roots, false) => producer(manifest, &job.foreach)?.0,
+                (RefreshStage::Children, true) => continue,
+                _ => job,
+            };
             if !seen.insert(&job.name) {
                 continue;
             }
@@ -816,6 +835,7 @@ impl Cache {
     ) -> Result<(Value, Vec<String>)> {
         let view = self.db.snapshot();
         let mut data = json!({});
+        let mut remaining = forskap_plugin::MAX_MESSAGE;
         let mut warnings = BTreeSet::new();
         for input in &cmd.inputs {
             let name = &input.resource;
@@ -850,11 +870,17 @@ impl Cache {
                     {
                         continue;
                     }
+                    remaining = remaining
+                        .checked_sub(serde_json::to_vec(&row.value)?.len() + 1)
+                        .ok_or(crate::wasm::Error::LimitExceeded(
+                            "plugin input rows exceed 8 MiB",
+                        ))?;
                     rows.push(row.value);
                 }
             }
             data[&input.name] = select(rows, schema, input, args)?;
         }
+        crate::wasm::encode(&data, "plugin query result")?;
         Ok((data, warnings.into_iter().collect()))
     }
 }
@@ -1167,7 +1193,9 @@ mod tests {
         cache.commit(SCOPE, &m, &plan, &sheet(json!([row]), "0"), now)?;
         let cmd = &m.commands[0];
         let args = json!({"range":"2026-03-30"});
-        let refresh = cache.refresh(SCOPE, &m, cmd, &args, now)?.remove(0);
+        let refresh = cache
+            .refresh(RefreshStage::Roots, SCOPE, &m, cmd, &args, now)?
+            .remove(0);
         assert_eq!(refresh.input()["first"], "2026-03-30");
         assert_eq!(
             cache.read(SCOPE, &m, cmd, &args, now)?.0["days"],
@@ -1224,7 +1252,14 @@ mod tests {
 
         let at = NOW + 86400;
         let recent = cache
-            .refresh(SCOPE, &m, cmd, &json!({"range":"2d"}), at)?
+            .refresh(
+                RefreshStage::Roots,
+                SCOPE,
+                &m,
+                cmd,
+                &json!({"range":"2d"}),
+                at,
+            )?
             .remove(0);
         cache.commit(SCOPE, &m, &recent, &output, at)?;
         assert!(warnings(at + 300)?.is_empty());
@@ -1240,7 +1275,14 @@ mod tests {
         let m = fixture();
         let plan = |range| -> Result<Plan> {
             Ok(cache
-                .refresh(SCOPE, &m, &m.commands[0], &json!({"range":range}), NOW)?
+                .refresh(
+                    RefreshStage::Roots,
+                    SCOPE,
+                    &m,
+                    &m.commands[0],
+                    &json!({"range":range}),
+                    NOW,
+                )?
                 .remove(0))
         };
         let output = sheet(json!([]), "0");
@@ -1274,7 +1316,7 @@ mod tests {
         let first = cache.due(SCOPE, &m, NOW)?.remove(0);
         cache.commit(SCOPE, &m, &first, &sheet(json!([]), "0"), NOW)?;
         assert!(cache.read(SCOPE, &m, cmd, &args, NOW).is_err());
-        let plans = cache.refresh(SCOPE, &m, cmd, &args, NOW + 50)?;
+        let plans = cache.refresh(RefreshStage::Roots, SCOPE, &m, cmd, &args, NOW + 50)?;
         assert_eq!(plans.len(), 1);
         let input = plans[0].input();
         assert_eq!(input["last_success"], 0);
@@ -1298,7 +1340,14 @@ mod tests {
         assert_eq!(next.window.unwrap().dates().count(), 2);
         for bad in ["367", "0d", "53w", "4294967295w", "bad", "2099-12-31"] {
             assert!(matches!(
-                cache.refresh(SCOPE, &m, cmd, &json!({"range":bad}), NOW),
+                cache.refresh(
+                    RefreshStage::Roots,
+                    SCOPE,
+                    &m,
+                    cmd,
+                    &json!({"range":bad}),
+                    NOW
+                ),
                 Err(Error::InvalidArguments(_))
             ));
         }
@@ -1437,6 +1486,46 @@ mod tests {
     }
 
     #[test]
+    fn refresh_plans_children_after_parent_commit_and_bounds_combined_results() -> Result<()> {
+        let c = cache();
+        let m = projects();
+        let cmd = &m.commands[0];
+        let plans = |stage| c.refresh(stage, SCOPE, &m, cmd, &json!({}), NOW);
+        assert!(plans(RefreshStage::Children)?.is_empty());
+        for id in 1..=2 {
+            let root = plans(RefreshStage::Roots)?.remove(0);
+            assert_eq!(root.job, "projects");
+            c.commit(
+                SCOPE,
+                &m,
+                &root,
+                &json!({"resources":{"projects":[{"id":id,"name":"work"}]}}),
+                NOW,
+            )?;
+            let children = plans(RefreshStage::Children)?;
+            assert_eq!(children.len(), id);
+            let plan = children
+                .iter()
+                .find(|p| p.input()["parent"]["id"] == id)
+                .unwrap();
+            let title = "x".repeat(forskap_plugin::MAX_MESSAGE / 2);
+            c.commit(
+                SCOPE,
+                &m,
+                plan,
+                &json!({"resources":{"tasks":[{"id":id,"title":title}]}}),
+                NOW,
+            )?;
+        }
+        let err = c.read(SCOPE, &m, cmd, &json!({}), NOW).unwrap_err();
+        assert_eq!(
+            err.code(),
+            forskap_api::admin::PluginErrorCode::limit_exceeded
+        );
+        Ok(())
+    }
+
+    #[test]
     fn parent_partitions_have_independent_coverage_and_disappear_on_delete() -> Result<()> {
         let cache = cache();
         let m = projects();
@@ -1455,7 +1544,9 @@ mod tests {
             cache.commit(SCOPE, &m, plan, &out, NOW)?;
         }
         assert_eq!(read()?.0["tasks"], json!(["a", "b"]));
-        let late = cache.refresh(SCOPE, &m, cmd, &json!({}), NOW)?.remove(0);
+        let late = cache
+            .refresh(RefreshStage::Children, SCOPE, &m, cmd, &json!({}), NOW)?
+            .remove(0);
         let remove = json!({"resources":{"projects":[]},"deletes":{"projects":[{"id":1}]}});
         let root = cache.due(SCOPE, &m, NOW + 100)?.remove(0);
         cache.commit(SCOPE, &m, &root, &remove, NOW + 100)?;
@@ -1530,7 +1621,14 @@ mod tests {
         m.jobs[0].full_interval_secs = 3600;
         let regular = cache.due(SCOPE, &m, NOW)?.remove(0);
         let forced = cache
-            .refresh(SCOPE, &m, &m.commands[0], &json!({}), NOW)?
+            .refresh(
+                RefreshStage::Roots,
+                SCOPE,
+                &m,
+                &m.commands[0],
+                &json!({}),
+                NOW,
+            )?
             .remove(0);
         let data = sheet(json!([]), "current");
         cache.commit(SCOPE, &m, &forced, &data, NOW)?;

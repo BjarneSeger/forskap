@@ -73,19 +73,8 @@ fn challenge(headers: &HeaderMap) -> Result<Challenge> {
         .ok_or(Error::Authentication)
 }
 
-pub(super) async fn docker_login(registry: &str) -> Result<DockerCredential> {
-    let registry = match registry {
-        "docker.io" | "registry-1.docker.io" | "index.docker.io" => "https://index.docker.io/v1/",
-        host => host,
-    }
-    .to_owned();
-    // Helper errors can contain private stdout and stderr.
-    let task = tokio::task::spawn_blocking(move || docker_credential::get_credential(&registry));
-    match tokio::time::timeout(std::time::Duration::from_secs(30), task).await {
-        Ok(Ok(Ok(credential))) => Ok(credential),
-        _ => Err(Error::Credentials),
-    }
-}
+mod docker;
+pub(super) use docker::login as docker_login;
 
 impl<'a> Session<'a> {
     pub(super) fn new(

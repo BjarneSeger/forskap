@@ -383,7 +383,7 @@ impl Registry {
             let Ok(_writer) = source.writer.try_lock() else {
                 continue;
             };
-            let _admin = self.administration.lock().await;
+            let _admin = self.administer(&snapshot.plugin).await;
             // A retry, dismissal or replacement may have won while acquiring the locks.
             let Some(mut entry) = self.load_action(&snapshot.submission.id)? else {
                 blocked.remove(&target);

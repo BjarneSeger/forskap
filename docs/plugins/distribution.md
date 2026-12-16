@@ -52,7 +52,8 @@ token_hosts = ["login.example.org"]
 The daemon reads Docker's `config.json` in `$DOCKER_CONFIG` or
 `$HOME/.docker` on each pull. Its environment must include the configured
 `docker-credential-*` helper on `PATH` and access to its credential store.
-Missing credentials fail the update. Keep passwords and tokens out of
+The config file is limited to 1 MiB. Helpers have 30 seconds to return at
+most 64 KiB. Missing credentials fail the update. Keep passwords and tokens out of
 forskap configuration. Plugin handlers never receive registry credentials.
 
 The registry can challenge with Basic or Bearer authentication. For Bearer,

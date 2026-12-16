@@ -350,7 +350,7 @@ impl Registry {
         let name = candidate.manifest.name.clone();
         let name = name.as_str();
         let module = wasm::Plugin::validated(candidate.bytes.clone()).await?;
-        let _admin = self.administration.lock().await;
+        let _admin = self.administer(name).await;
         if fingerprint(&saved)? != fingerprint(self.saved_installation(name)?)? {
             return Err(Error::Superseded("installation changed during staging"));
         }
@@ -399,6 +399,10 @@ impl Registry {
         }
         installation.check_link(&candidate.manifest)?;
         let previous = if installation.removed || installation.digest.is_empty() {
+            batch.remove(&self.artifacts, previous_key(name));
+            None
+        } else if stage.action == "rollback" && self.get(name).is_err() {
+            // The previous artifact was verified during staging. Never save a corrupt active slot.
             batch.remove(&self.artifacts, previous_key(name));
             None
         } else if installation.digest == candidate.revision {

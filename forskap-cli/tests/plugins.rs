@@ -159,7 +159,7 @@ fn reply(request: &Value) -> Value {
 
                 "status" => json!({"plugins":[{"name":"demo","enabled":true,"jobs":[
                     {"job":"pull","status":"backing_off","interval_secs":300,"last_success":0,
-                     "last_full":0,"due_at":0,"retry_at":0,"failures":2,"error":"fixture failure"}]}]}),
+                     "last_full":0,"due_at":0,"retry_at":0,"failures":2,"error":"fixture failure\n\u{1b}[2J"}]}]}),
                 "search" if params["options"]["query"] == "absent" => json!({"results":[]}),
                 "search" => {
                     json!({"results":[{"plugin":"demo","resource":"rows","title":"alpha"}]})
@@ -434,7 +434,7 @@ fn plugin_jobs_and_search_survive_a_disconnected_gitlab() {
     let (out, _) = run(&["sync", "jobs"]);
     let jobs = stdout(&out);
     assert!(jobs.contains("pull  backing_off  last never  every 5m"));
-    assert!(jobs.contains("failed 2 times: fixture failure"));
+    assert!(jobs.contains(r"failed 2 times: fixture failure\n\u{1b}[2J"));
     let (out, _) = run(&["search", "alpha", "-o", "json"]);
     let data: Value = serde_json::from_str(&stdout(&out)).unwrap();
     assert_eq!(data["plugins"][0]["title"], "alpha");

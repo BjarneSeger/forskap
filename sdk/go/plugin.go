@@ -164,6 +164,11 @@ func (p *Plugin) Describe() (Manifest, error) {
 		return nil
 	}
 	m := p.manifest
+	for _, j := range m.Jobs {
+		if max(j.MaxDays, j.WindowDays, j.RecentDays) > 3660 {
+			return Manifest{}, fmt.Errorf("sync window for %s exceeds 3660 days", j.Name)
+		}
+	}
 	if _, err := m.IdentityFields(); err != nil {
 		return Manifest{}, err
 	}

@@ -110,7 +110,7 @@ async fn book(r: &Registry, offline: bool) -> Result<Value> {
 }
 
 fn queue(r: &Registry) -> Result<Vec<QueuedAction>> {
-    let status: QueueStatus = serde_json::from_value(r.manage_queue("queue", "", &json!({}))?)?;
+    let status: QueueStatus = r.queue_status("")?;
     Ok(status.items)
 }
 

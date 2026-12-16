@@ -283,7 +283,7 @@ impl Registry {
         let now = self.now();
         let result = self.execute_fetch(s, plan, now).await;
         // An upgrade, logout or revocation while HTTP was in flight wins.
-        let _admin = self.administration.lock().await;
+        let _admin = self.administer(&s.manifest.name).await;
         self.check(s)?;
         let result = result.and_then(|out| {
             s.cache
@@ -330,28 +330,37 @@ impl Registry {
             return Err(Error::AccountMismatch);
         }
         if options.refresh {
-            let plan_refresh = || {
-                s.cache
-                    .refresh(&s.scope, &s.manifest, cmd, &args, self.now().timestamp())
+            use cache::RefreshStage::{Children, Roots};
+            let plan = |stage| {
+                s.cache.refresh(
+                    stage,
+                    &s.scope,
+                    &s.manifest,
+                    cmd,
+                    &args,
+                    self.now().timestamp(),
+                )
             };
-            let (_writer, plans) = match s.source.writer.try_lock() {
-                Ok(guard) => (guard, plan_refresh()?),
+            let (_writer, pending) = match s.source.writer.try_lock() {
+                Ok(guard) => (guard, vec![]),
                 Err(_) => {
-                    // Reuse a concurrent fetch only if it covered our entire request.
-                    let pending = plan_refresh()?;
-                    let guard = s.source.writer.lock().await;
-                    let mut current = plan_refresh()?;
-                    current.retain(|p| !pending.iter().any(|old| old.superseded_by(p)));
-                    (guard, current)
+                    let mut before = plan(Roots)?;
+                    before.extend(plan(Children)?);
+                    (s.source.writer.lock().await, before)
                 }
             };
-            for plan in plans {
-                self.fetch(&s, &plan).await?;
+            // Committing parents can add, change or remove child partitions.
+            for stage in [Roots, Children] {
+                for current in plan(stage)? {
+                    if !pending.iter().any(|old| old.superseded_by(&current)) {
+                        self.fetch(&s, &current).await?;
+                    }
+                }
             }
         }
         if cmd.action.is_some() {
             let _writer = s.source.writer.lock().await;
-            let _admin = self.administration.lock().await;
+            let _admin = self.administer(&s.manifest.name).await;
             self.check(&s)?;
             let (data, warnings) =
                 s.cache
