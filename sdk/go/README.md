@@ -11,7 +11,7 @@ uses a relative path inside the forskap repository.
 ```sh
 repo=/absolute/path/to/forskap
 go mod init example.org/my-plugin
-go mod edit -require=github.com/BjarneSeger/forskap/sdk/go@v0.0.0 \
+go mod edit -require=github.com/BjarneSeger/forskap/sdk/go@v0.1.0-rc.1 \
   -replace=github.com/BjarneSeger/forskap/sdk/go="$repo/sdk/go"
 cp -R "$repo/plugins/example/internal" .
 sed 's|github.com/BjarneSeger/forskap/plugins/example|example.org/my-plugin|' \
@@ -28,6 +28,10 @@ to declare which state survives a major bump or a minor bump before 1.0.
 The name becomes the CLI namespace and default file name. Use `-o FILE`
 for repeat builds. In CI, check out a pinned SDK revision and set the
 replacement path there.
+
+Once the [RC module tags](../../docs/plugins/release.md) are available,
+omit the local replacements and pin `sdk/go` and `sdk/go/standalone` to
+`v0.1.0-rc.1`. The standalone module requires `clients/go` at `v1.4.0-rc.1`.
 
 **Build trusted sources only.** The CLI compiles and runs the Go command
 natively, including `init`, with your permissions to obtain the v0

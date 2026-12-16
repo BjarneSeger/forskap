@@ -83,8 +83,12 @@ jobs:
           path: dist-darwin/
           if-no-files-found: error
 
+  tests:
+    needs: check
+    uses: ./.github/workflows/plugins.yml
+
   release:
-    needs: macos
+    needs: [macos, tests]
     runs-on: ubuntu-latest
     permissions:
       contents: write

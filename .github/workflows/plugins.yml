@@ -1,0 +1,47 @@
+name: Workspace and plugins
+
+on:
+  pull_request:
+  push:
+    branches:
+      - "rc/**"
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      GOWORK: "off"
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.27"
+          cache-dependency-path: "**/go.sum"
+
+      - name: Check and test Rust
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --locked --all-targets -- -D warnings
+          cargo test --workspace --locked
+          cargo build --workspace --locked
+
+      - name: Test Go modules and build the WASI example
+        run: |
+          for module in clients/go sdk/go sdk/go/standalone plugins/example plugins/example/cmd/example; do
+            go -C "$module" test ./...
+          done
+          GOOS=wasip1 GOARCH=wasm go -C plugins/example build -o "$RUNNER_TEMP/example.wasm" .
+
+      - name: Exercise both CLIs against a dry-run daemon
+        run: |
+          cargo test --locked -p forskap-cli --test plugin_smoke -- --ignored
+          FORSKAP_SMOKE=1 go -C sdk/go/standalone test -race -count=1 -timeout=5m ./...

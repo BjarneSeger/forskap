@@ -1,8 +1,7 @@
 name: forskap-api
 
 # Runs the api crate's tests, among them the check that the varlink interface
-# changes only compatibly (forskap-api/src/compat.rs). Nothing else runs Rust
-# tests before a merge.
+# changes only compatibly (forskap-api/src/compat.rs).
 
 on:
   push:

@@ -3,11 +3,11 @@ version: 2
 project_name: forskap
 
 git:
-  # The Go binding is tagged `clients/go/v*` in this repo; those are not
-  # releases of this project, and a version with slashes breaks the artifact
-  # paths.
+  # Go module tags contain slashes and have independent release cycles.
   ignore_tags:
     - "clients/go/*"
+    - "sdk/go/*"
+    - "sdk/go/standalone/*"
 
 before:
   hooks:
