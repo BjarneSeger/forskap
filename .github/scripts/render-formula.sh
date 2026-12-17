@@ -176,8 +176,8 @@ cat <<'RUBY'
     ENV["XDG_CACHE_HOME"] = testpath/".cache"
     ENV["XDG_RUNTIME_DIR"] = testpath
     socket = testpath/"forskapd.socket"
-    config_home = OS.mac? ? testpath/"Library/Application Support" : testpath/".config"
-    (config_home/"forskapd/config.toml").write <<~TOML
+    config_dir = OS.mac? ? "Library/Application Support" : ".config"
+    (testpath/config_dir/"forskapd/config.toml").write <<~TOML
       [server]
       socket = "#{socket}"
     TOML
