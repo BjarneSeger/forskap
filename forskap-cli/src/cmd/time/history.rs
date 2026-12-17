@@ -2,7 +2,6 @@
 //! first, including entries still queued in the daemon.
 
 use anyhow::Result;
-use chrono::{DateTime, Utc};
 use forskap_api::{HistorySource, VarlinkClientInterface};
 
 use crate::cli::OutputFormat;
@@ -19,9 +18,7 @@ pub async fn run(days: u32, format: OutputFormat) -> Result<()> {
 
     output::emit(format, &reply.events, |events| {
         for e in events {
-            let ts = DateTime::<Utc>::from_timestamp(e.timestamp, 0)
-                .map(|d| d.to_rfc3339())
-                .unwrap_or_else(|| e.timestamp.to_string());
+            let ts = crate::cmd::utc_timestamp(e.timestamp);
             let sigil = refspec::wire_sigil(&e.kind);
             // A queued entry has its duration as given, a synced one seconds.
             let spent = e

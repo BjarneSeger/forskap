@@ -13,11 +13,11 @@
 //! limit, the job that holds its lane, a free slot.
 
 use anyhow::Result;
-use chrono::Utc;
 use forskap_api::VarlinkClientInterface as _;
 use forskap_api::admin::{
     GetSyncJobs_Reply, SyncJob, SyncJobHold, SyncJobStatus, VarlinkClientInterface,
 };
+use jiff::Timestamp;
 
 use crate::cli::{OutputFormat, WatchArgs};
 use crate::friendly::{self, friendly};
@@ -75,7 +75,12 @@ pub(super) async fn on_hold(reply: &GetSyncJobs_Reply) -> Option<String> {
 }
 
 fn text(reply: &GetSyncJobs_Reply, on_hold: Option<&str>, all: bool) -> String {
-    let table = render(&reply.jobs, reply.paused_until, Utc::now().timestamp(), all);
+    let table = render(
+        &reply.jobs,
+        reply.paused_until,
+        Timestamp::now().as_second(),
+        all,
+    );
     match on_hold {
         Some(why) => format!("{}\n\n{table}", style::warning(why)),
         None => table,
