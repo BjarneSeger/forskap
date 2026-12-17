@@ -1443,7 +1443,9 @@ impl VarlinkInterface for Handlers {
         match self.current_session().await {
             Ok(s) => {
                 let auth = self.config.read().unwrap().auth;
-                let token = self.rotation.report(&s.gitlab, &auth, chrono::Utc::now());
+                let token = self
+                    .rotation
+                    .report(&s.gitlab, &auth, jiff::Timestamp::now());
                 call.reply(
                     s.host,
                     s.user_id,

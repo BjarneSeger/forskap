@@ -27,3 +27,8 @@ pub fn now_secs() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
 }
+
+/// Convert a stored Unix second without wrapping large values into the past.
+pub(crate) fn timestamp_from_secs(seconds: u64) -> Option<jiff::Timestamp> {
+    jiff::Timestamp::from_second(seconds.try_into().ok()?).ok()
+}

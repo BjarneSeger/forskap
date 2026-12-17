@@ -50,10 +50,6 @@ http = "1"
 # crate builds, so it has to stay on the reqwest line that crate uses.
 reqwest = { version = "0.13.1", default-features = false, features = ["gzip"] }
 jiff = { version = "1.1", default-features = false, features = ["std"] }
-chrono = { version = "0.4", default-features = false, features = [
-    "std",
-    "clock",
-] }
 
 # Local storage
 notify = "9"

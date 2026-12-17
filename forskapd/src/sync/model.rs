@@ -687,8 +687,9 @@ mod de {
     /// rows); anything else reads as 0, which sorts oldest.
     pub fn timestamp<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
         Ok(match Option::<Value>::deserialize(d)? {
-            Some(Value::String(s)) => chrono::DateTime::parse_from_rfc3339(&s)
-                .map(|t| t.timestamp().max(0) as u64)
+            Some(Value::String(s)) => s
+                .parse::<jiff::Timestamp>()
+                .map(|t| t.as_second().max(0) as u64)
                 .unwrap_or(0),
             Some(Value::Number(n)) => n.as_u64().unwrap_or(0),
             _ => 0,
@@ -1079,6 +1080,18 @@ mod tests {
         .unwrap();
         assert_eq!(old.target(), ("Issue", 3));
         assert_eq!(old.note.body, "");
+    }
+
+    #[test]
+    fn gitlab_timestamps_use_whole_utc_seconds() {
+        let read = |s: &str| {
+            let e: Event = serde_json::from_value(json!({"id": 1, "created_at": s})).unwrap();
+            e.created_at
+        };
+        assert_eq!(read("2026-07-01T12:00:00.999999+02:00"), 1_782_900_000);
+        assert_eq!(read("1969-12-31T23:59:59Z"), 0);
+        assert_eq!(read("2026-02-29T00:00:00Z"), 0);
+        assert_eq!(read("2026-07-01T12:00:00"), 0);
     }
 
     #[test]

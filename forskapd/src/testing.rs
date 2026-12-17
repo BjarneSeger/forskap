@@ -14,6 +14,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
+use jiff::{Timestamp, ToSpan, civil::Date, tz::Offset};
 use serde_json::Value;
 use tokio::sync::{Notify, Semaphore};
 
@@ -117,7 +118,7 @@ pub struct FakeGitlab {
     calls: Mutex<Vec<Listing>>,
     /// The row limit of each call in `calls`.
     limits: Mutex<Vec<Option<usize>>>,
-    timelog_calls: Mutex<Vec<chrono::DateTime<chrono::Utc>>>,
+    timelog_calls: Mutex<Vec<Timestamp>>,
     avatars: Mutex<HashMap<i64, Vec<u8>>>,
     /// The project of every avatar download.
     avatar_calls: Mutex<Vec<i64>>,
@@ -142,7 +143,7 @@ pub struct FakeGitlab {
     token: Mutex<Option<TokenInfo>>,
     token_info_calls: Mutex<usize>,
     /// The `expires_at` of every rotation attempt.
-    rotations: Mutex<Vec<Option<chrono::NaiveDate>>>,
+    rotations: Mutex<Vec<Option<Date>>>,
     /// Signalled when a gated call starts waiting on its gate.
     pub gated: Notify,
 }
@@ -248,7 +249,7 @@ impl FakeGitlab {
     }
 
     /// The `expires_at` of every rotation attempt, failed ones included.
-    pub fn rotations(&self) -> Vec<Option<chrono::NaiveDate>> {
+    pub fn rotations(&self) -> Vec<Option<Date>> {
         self.rotations.lock().unwrap().clone()
     }
 
@@ -313,7 +314,7 @@ impl FakeGitlab {
             .collect()
     }
 
-    pub fn timelog_calls(&self) -> Vec<chrono::DateTime<chrono::Utc>> {
+    pub fn timelog_calls(&self) -> Vec<Timestamp> {
         self.timelog_calls.lock().unwrap().clone()
     }
 
@@ -408,11 +409,7 @@ impl GitlabApi for FakeGitlab {
         Ok(rows)
     }
 
-    async fn list_timelogs(
-        &self,
-        since: chrono::DateTime<chrono::Utc>,
-        progress: &Progress,
-    ) -> Result<Vec<Timelog>> {
+    async fn list_timelogs(&self, since: Timestamp, progress: &Progress) -> Result<Vec<Timelog>> {
         self.timelog_calls.lock().unwrap().push(since);
         let logs = self.timelogs.lock().unwrap().clone();
         progress.add(logs.len());
@@ -471,7 +468,7 @@ impl GitlabApi for FakeGitlab {
         issuable_id: i64,
         _duration: &str,
         _summary: &str,
-        _spent_at: chrono::DateTime<chrono::Utc>,
+        _spent_at: Timestamp,
     ) -> Result<()> {
         self.write("create_timelog", kind, 0, issuable_id).await
     }
@@ -508,7 +505,7 @@ impl GitlabApi for FakeGitlab {
 
     /// The n-th rotation attempt yields the token `rotated-n`, living a week
     /// unless `expires_at` says otherwise.
-    async fn rotate_token(&self, expires_at: Option<chrono::NaiveDate>) -> Result<RotatedToken> {
+    async fn rotate_token(&self, expires_at: Option<Date>) -> Result<RotatedToken> {
         let n = {
             let mut rotations = self.rotations.lock().unwrap();
             rotations.push(expires_at);
@@ -517,13 +514,13 @@ impl GitlabApi for FakeGitlab {
         if let Some(err) = self.next_failure(ROTATE_PATH) {
             return Err(err.error());
         }
-        let now = chrono::Utc::now();
+        let now = Timestamp::now();
         Ok(RotatedToken {
             token: Token::new(format!("rotated-{n}")),
             info: Some(TokenInfo {
                 scopes: self.served_token().scopes,
                 created_at: Some(now),
-                expires_at: expires_at.or(Some(now.date_naive() + chrono::Days::new(7))),
+                expires_at: expires_at.or(Some(Offset::UTC.to_datetime(now).date() + 7.days())),
             }),
         })
     }
@@ -623,7 +620,7 @@ pub fn project_json_with_avatar(id: i64, file: &str) -> Value {
 
 /// One of the user's contribution events, created `created_at` (unix secs).
 pub fn event_json(id: i64, project_id: i64, action: &str, created_at: u64) -> Value {
-    let at = chrono::DateTime::from_timestamp(created_at as i64, 0).unwrap();
+    let at = crate::sync::timestamp_from_secs(created_at).unwrap();
     serde_json::json!({
         "id": id,
         "project_id": project_id,
@@ -631,6 +628,6 @@ pub fn event_json(id: i64, project_id: i64, action: &str, created_at: u64) -> Va
         "target_type": null,
         "target_iid": null,
         "target_title": null,
-        "created_at": at.to_rfc3339(),
+        "created_at": at.to_string(),
     })
 }

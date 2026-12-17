@@ -28,7 +28,7 @@ dirs.workspace = true
 http.workspace = true
 async-trait.workspace = true
 forskap-api.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 confique.workspace = true
 clap.workspace = true
 # The dry run's private directory; the tests use it too.

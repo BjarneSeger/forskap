@@ -3,6 +3,7 @@ use super::*;
 use std::sync::Arc;
 use std::time::Duration;
 
+use jiff::{Timestamp, ToSpan, tz::Offset};
 use tokio::sync::RwLock;
 
 use forskap_api::admin::{
@@ -3192,18 +3193,19 @@ async fn who_am_i_reports_the_token_once_it_is_known() {
     );
     assert_eq!((me.token_expires_at, me.token_rotates), (None, false));
 
-    let expires = chrono::Utc::now().date_naive() + chrono::Days::new(30);
+    let now = Timestamp::now();
+    let expires = Offset::UTC.to_datetime(now).date() + 30.days();
     let info = crate::gitlab::TokenInfo {
         scopes: vec!["self_rotate".into()],
-        created_at: Some(chrono::Utc::now()),
+        created_at: Some(now),
         expires_at: Some(expires),
     };
     let client: Arc<dyn crate::gitlab::GitlabApi> = fake.clone();
     h.rotation.publish(&client, &info, 0.0);
 
     let me = who_am_i(&h).await;
-    let midnight = expires.and_time(chrono::NaiveTime::MIN).and_utc();
-    assert_eq!(me.token_expires_at, Some(midnight.timestamp()));
+    let midnight = Offset::UTC.to_timestamp(expires.at(0, 0, 0, 0)).unwrap();
+    assert_eq!(me.token_expires_at, Some(midnight.as_second()));
     assert!(me.token_rotates);
 
     // When, too: the lead is a third of the month the token lives.
@@ -3211,7 +3213,7 @@ async fn who_am_i_reports_the_token_once_it_is_known() {
         .rotation
         .expect("a daemon of 1.3 says what the rotation is at");
     let at = rotation.at.expect("a token that rotates has its moment");
-    assert!(at < midnight.timestamp() && at > chrono::Utc::now().timestamp());
+    assert!(at < midnight.as_second() && at > Timestamp::now().as_second());
     assert_eq!((rotation.skipped, rotation.unsaved), (None, None));
 
     // Read from the config at each call, so a reload shows at once.
