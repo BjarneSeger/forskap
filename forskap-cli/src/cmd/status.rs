@@ -14,7 +14,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
-use chrono::{DateTime, Utc};
 #[cfg(test)]
 use forskap_api::QueuedWrite;
 use forskap_api::admin::{
@@ -24,6 +23,7 @@ use forskap_api::{
     API_VERSION, Dormancy, ErrorKind as ApiErrorKind, FailedTask, GetQueue_Reply, NotAuthReason,
     TokenRotation, VarlinkClient, VarlinkClientInterface, WhoAmI_Reply,
 };
+use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::cli::{OutputFormat, WatchArgs};
@@ -74,7 +74,7 @@ pub async fn run(format: OutputFormat, watch: WatchArgs) -> Result<()> {
 }
 
 async fn check(socket: &str) -> Report {
-    evaluate(&gather(socket).await, Utc::now())
+    evaluate(&gather(socket).await, Timestamp::now())
 }
 
 /// `forskap status` found an error and printed it: `main` exits non-zero
@@ -434,12 +434,12 @@ struct QueueFacts {
     queued_writes: Option<usize>,
 }
 
-fn evaluate(a: &Answers, now: DateTime<Utc>) -> Report {
+fn evaluate(a: &Answers, now: Timestamp) -> Report {
     let checks = Checks {
         daemon: daemon(a),
         session: session(a, now),
-        sync: sync(a, link(&a.who), now.timestamp()),
-        queue: queue(a, link(&a.who), now.timestamp()),
+        sync: sync(a, link(&a.who), now.as_second()),
+        queue: queue(a, link(&a.who), now.as_second()),
     };
     let level = checks.rows().iter().map(|row| row.level).max();
     Report {
@@ -578,7 +578,7 @@ fn daemon(a: &Answers) -> Check<DaemonFacts> {
     check.facts(facts)
 }
 
-fn session(a: &Answers, now: DateTime<Utc>) -> Check<SessionFacts> {
+fn session(a: &Answers, now: Timestamp) -> Check<SessionFacts> {
     match reply("session", "WhoAmI", &a.who, a) {
         Ok(Login::Connected(me)) => connected(me, now),
         Ok(Login::Dormant {
@@ -593,11 +593,11 @@ fn session(a: &Answers, now: DateTime<Utc>) -> Check<SessionFacts> {
     }
 }
 
-fn connected(me: &WhoAmI_Reply, now: DateTime<Utc>) -> Check<SessionFacts> {
+fn connected(me: &WhoAmI_Reply, now: Timestamp) -> Check<SessionFacts> {
     let who = format!("@{} on {}", me.username, me.host);
     let expires = me
         .token_expires_at
-        .and_then(|secs| DateTime::from_timestamp(secs, 0));
+        .and_then(|secs| Timestamp::from_second(secs).ok());
     let check = match expires {
         Some(at) if at <= now => Check::new(
             "session",
@@ -607,16 +607,18 @@ fn connected(me: &WhoAmI_Reply, now: DateTime<Utc>) -> Check<SessionFacts> {
         .details(vec![
             friendly::remedy(Some(&NotAuthReason::token_rejected), None).to_string(),
         ]),
-        Some(at) if !me.token_rotates && (at - now).num_seconds() < EXPIRY_WARN_SECS => Check::new(
-            "session",
-            Level::Warning,
-            format!("{who}; the token {}", expiry(at, now)),
-        )
-        .details(vec![
-            "Automatic rotation is off: create a new token and run `forskap auth login` \
+        Some(at) if !me.token_rotates && at.duration_since(now).as_secs() < EXPIRY_WARN_SECS => {
+            Check::new(
+                "session",
+                Level::Warning,
+                format!("{who}; the token {}", expiry(at, now)),
+            )
+            .details(vec![
+                "Automatic rotation is off: create a new token and run `forskap auth login` \
                  before then."
-                .to_string(),
-        ]),
+                    .to_string(),
+            ])
+        }
         _ => Check::new("session", Level::Ok, who).details(vec![token_line(
             me.token_expires_at,
             me.token_rotates,
@@ -657,7 +659,7 @@ fn dormant(
     detail: Option<&str>,
     retrying: Option<bool>,
     standing: Option<&Dormancy>,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Check<SessionFacts> {
     let locked = friendly::locked(reason, retrying);
     // What heals by itself is a warning; the rest waits for the user.
@@ -696,7 +698,7 @@ fn dormant(
         .map(str::to_string)
         .into_iter()
         .chain([next])
-        .chain(standing.and_then(|s| stands(s, locked, detail, now.timestamp())));
+        .chain(standing.and_then(|s| stands(s, locked, detail, now.as_second())));
     Check::new("session", level, summary)
         .details(details.collect())
         .facts(SessionFacts {
@@ -1163,8 +1165,8 @@ mod tests {
     const DAY: i64 = 86_400;
     const SOCKET: &str = "unix:/run/user/1000/forskapd.socket";
 
-    fn now() -> DateTime<Utc> {
-        DateTime::from_timestamp(NOW, 0).unwrap()
+    fn now() -> Timestamp {
+        Timestamp::from_second(NOW).unwrap()
     }
 
     fn me() -> WhoAmI_Reply {

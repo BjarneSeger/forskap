@@ -24,3 +24,15 @@ pub fn field(name: &str, value: &str) -> Result<()> {
     }
     Ok(())
 }
+
+fn utc_timestamp(seconds: i64) -> String {
+    jiff::Timestamp::from_second(seconds)
+        .map(|at| at.display_with_offset(jiff::tz::Offset::UTC).to_string())
+        .unwrap_or_else(|_| seconds.to_string())
+}
+
+#[test]
+fn utc_timestamp_keeps_the_numeric_offset_and_fallback() {
+    assert_eq!(utc_timestamp(0), "1970-01-01T00:00:00+00:00");
+    assert_eq!(utc_timestamp(i64::MAX), i64::MAX.to_string());
+}

@@ -91,9 +91,8 @@ impl Write {
                 };
                 match replay {
                     Some((queued_at, id)) => {
-                        let spent_at =
-                            chrono::DateTime::<chrono::Utc>::from_timestamp(queued_at as i64, 0)
-                                .unwrap_or_else(chrono::Utc::now);
+                        let spent_at = crate::sync::timestamp_from_secs(queued_at)
+                            .unwrap_or_else(jiff::Timestamp::now);
                         let summary = summary.as_deref().unwrap_or("");
                         gitlab
                             .create_timelog(kind, id, duration, summary, spent_at)

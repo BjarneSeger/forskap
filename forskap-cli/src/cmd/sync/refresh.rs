@@ -12,11 +12,11 @@ use std::io::{self, IsTerminal, Write};
 use std::time::Duration;
 
 use anyhow::Result;
-use chrono::Utc;
 use clap::ValueEnum;
 use forskap_api::admin::{
     CacheScope, GetSyncJobs_Reply, SyncJob, SyncJobStatus, VarlinkClientInterface,
 };
+use jiff::Timestamp;
 
 use super::jobs;
 use crate::cli::RefreshScope;
@@ -47,7 +47,7 @@ pub async fn run(mut scopes: Vec<RefreshScope>) -> Result<()> {
         (!scopes.is_empty()).then(|| scopes.iter().flat_map(|s| wire(*s)).cloned().collect());
 
     let client = client::connect_admin().await?;
-    let started = Utc::now().timestamp();
+    let started = Timestamp::now().as_second();
     let mut clear = client.clear_cache(scope);
     // The follow ends with the call, and takes its line with it.
     let cleared = tokio::select! {
@@ -84,7 +84,7 @@ async fn unfinished(pending: &[String], started: i64) -> Option<String> {
         return Some(format!("not synced again yet: {}", pending.join(", ")));
     };
     let on_hold = jobs::on_hold(&reply).await;
-    let now = Utc::now().timestamp();
+    let now = Timestamp::now().as_second();
     why_unfinished(pending, started, &reply, on_hold.as_deref(), now)
 }
 
@@ -146,7 +146,7 @@ async fn follow() -> Infallible {
     loop {
         tokio::time::sleep(FOLLOW_EVERY).await;
         if let Ok(reply) = jobs::fetch().await {
-            let now = Utc::now().timestamp();
+            let now = Timestamp::now().as_second();
             line.paint(&jobs::summary(&reply.jobs, reply.paused_until, now));
         }
     }

@@ -3,8 +3,8 @@
 //! you are active in.
 
 use anyhow::Result;
-use chrono::{DateTime, Local};
 use forskap_api::{ActivityEvent, VarlinkClientInterface};
+use jiff::{Timestamp, civil::DateTime, tz::TimeZone};
 
 use crate::cli::OutputFormat;
 use crate::friendly::friendly;
@@ -24,24 +24,27 @@ pub async fn run(days: u32, format: OutputFormat) -> Result<()> {
             return outln!("{}", style::muted(&none));
         }
         // One heading per day, in local time.
+        let zone = TimeZone::system();
         let mut day = None;
         for e in events {
-            let at = DateTime::from_timestamp(e.timestamp, 0)
-                .unwrap_or_default()
-                .with_timezone(&Local);
-            if day != Some(at.date_naive()) {
+            let at = local_time(e.timestamp, &zone);
+            if day != Some(at.date()) {
                 if day.is_some() {
                     outln!("")?;
                 }
-                let date = at.format("%a %Y-%m-%d").to_string();
+                let date = at.strftime("%a %Y-%m-%d").to_string();
                 outln!("{}", style::heading(&date))?;
-                day = Some(at.date_naive());
+                day = Some(at.date());
             }
-            let time = at.format("%H:%M").to_string();
+            let time = at.strftime("%H:%M").to_string();
             outln!("  {}  {}", style::muted(&time), describe(e))?;
         }
         Ok(())
     })
+}
+
+fn local_time(seconds: i64, zone: &TimeZone) -> DateTime {
+    zone.to_datetime(Timestamp::from_second(seconds).unwrap_or_default())
 }
 
 /// What happened, to which item, in which project.
@@ -87,6 +90,19 @@ fn describe(e: &ActivityEvent) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activity_uses_local_days_and_observes_daylight_saving() {
+        let zone = TimeZone::posix("CET-1CEST,M3.5.0,M10.5.0/3").unwrap();
+        let local = |utc: &str| {
+            let at = local_time(utc.parse::<Timestamp>().unwrap().as_second(), &zone);
+            at.strftime("%a %F %H:%M").to_string()
+        };
+        assert_eq!(local("2026-03-28T22:59:00Z"), "Sat 2026-03-28 23:59");
+        assert_eq!(local("2026-03-28T23:00:00Z"), "Sun 2026-03-29 00:00");
+        assert_eq!(local("2026-03-29T00:59:00Z"), "Sun 2026-03-29 01:59");
+        assert_eq!(local("2026-03-29T01:00:00Z"), "Sun 2026-03-29 03:00");
+    }
 
     fn event(action: &str, target_type: &str, target_iid: Option<i64>) -> ActivityEvent {
         ActivityEvent {

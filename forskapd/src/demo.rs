@@ -16,7 +16,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use chrono::{DateTime, Utc};
+use jiff::{Timestamp, civil::Date, tz::Offset};
 use serde_json::{Value, json};
 
 use crate::config::{Config, RotatePolicy, SearchPopulation};
@@ -28,7 +28,7 @@ use crate::sync::model::{
     Board, BoardList, DescriptionTemplate, Epic, EpicRef, Event, Group, Issue, LabelRef,
     MergeRequest, NoteRef, Project, PushData, TimeStats, Timelog, UserRef,
 };
-use crate::sync::now_secs;
+use crate::sync::{now_secs, timestamp_from_secs};
 
 /// The host the dry run is logged in to; `WhoAmI` answers with it.
 pub const HOST: &str = "dry-run.invalid";
@@ -215,8 +215,8 @@ fn refused(status: u16, detail: String) -> Error {
 }
 
 /// `updated_after` as unix seconds; everything without one.
-fn since(after: &Option<DateTime<Utc>>) -> u64 {
-    after.map_or(0, |t| t.timestamp().max(0) as u64)
+fn since(after: &Option<Timestamp>) -> u64 {
+    after.map_or(0, |t| t.as_second().max(0) as u64)
 }
 
 fn rows<T: serde::Serialize>(items: impl IntoIterator<Item = T>) -> Vec<Value> {
@@ -329,8 +329,8 @@ impl State {
                     .events
                     .iter()
                     .filter(|e| {
-                        let day = DateTime::from_timestamp(e.created_at as i64, 0)
-                            .map(|t| t.date_naive());
+                        let day = timestamp_from_secs(e.created_at)
+                            .map(|t| Offset::UTC.to_datetime(t).date());
                         after.is_none_or(|after| day.is_some_and(|day| day > after))
                     })
                     .collect();
@@ -480,7 +480,7 @@ impl GitlabApi for DemoGitlab {
         issuable_id: i64,
         duration: &str,
         summary: &str,
-        spent_at: DateTime<Utc>,
+        spent_at: Timestamp,
     ) -> Result<()> {
         let mut state = self.state.lock().unwrap();
         let (project_id, iid) = match kind {
@@ -496,7 +496,7 @@ impl GitlabApi for DemoGitlab {
                 .map(|m| (m.project_id, m.iid)),
         }
         .ok_or_else(not_found)?;
-        let spent_at = spent_at.timestamp().max(0) as u64;
+        let spent_at = spent_at.as_second().max(0) as u64;
         state.spend(kind, project_id, iid, duration, summary, spent_at)
     }
 
@@ -618,12 +618,8 @@ impl GitlabApi for DemoGitlab {
         Ok(rows)
     }
 
-    async fn list_timelogs(
-        &self,
-        since: DateTime<Utc>,
-        progress: &Progress,
-    ) -> Result<Vec<Timelog>> {
-        let since = since.timestamp().max(0) as u64;
+    async fn list_timelogs(&self, since: Timestamp, progress: &Progress) -> Result<Vec<Timelog>> {
+        let since = since.as_second().max(0) as u64;
         let state = self.state.lock().unwrap();
         let mut logs: Vec<Timelog> = state
             .timelogs
@@ -644,15 +640,12 @@ impl GitlabApi for DemoGitlab {
     async fn token_info(&self) -> Result<TokenInfo> {
         Ok(TokenInfo {
             scopes: vec!["api".into(), "read_user".into()],
-            created_at: DateTime::from_timestamp(
-                self.created_at.saturating_sub(30 * DAY) as i64,
-                0,
-            ),
+            created_at: timestamp_from_secs(self.created_at.saturating_sub(30 * DAY)),
             expires_at: None,
         })
     }
 
-    async fn rotate_token(&self, _expires_at: Option<chrono::NaiveDate>) -> Result<RotatedToken> {
+    async fn rotate_token(&self, _expires_at: Option<Date>) -> Result<RotatedToken> {
         Err(Error::Gitlab("a dry run's token is not rotated".into()))
     }
 }
@@ -1046,8 +1039,8 @@ mod tests {
         keys(issues).into_iter().collect()
     }
 
-    fn at(secs: u64) -> DateTime<Utc> {
-        DateTime::from_timestamp(secs as i64, 0).unwrap()
+    fn at(secs: u64) -> Timestamp {
+        timestamp_from_secs(secs).unwrap()
     }
 
     #[test]
@@ -1218,7 +1211,7 @@ mod tests {
             .map(|r| serde_json::from_value(r).unwrap())
             .collect();
         assert!(all.windows(2).all(|w| w[0].created_at <= w[1].created_at));
-        let after = at(now - 3 * DAY).date_naive();
+        let after = Offset::UTC.to_datetime(at(now - 3 * DAY)).date();
         let recent = demo
             .list(
                 &Listing::Events { after: Some(after) },
@@ -1297,6 +1290,31 @@ mod tests {
             .map(|e| e["action_name"].as_str().unwrap().to_string())
             .collect();
         assert_eq!(actions, ["opened", "closed"]);
+    }
+
+    #[tokio::test]
+    async fn replayed_time_keeps_the_enqueue_second() {
+        use crate::write::{Write, WriteOp};
+
+        let (demo, now) = demo();
+        let queued = now - 1234;
+        let write = Write {
+            kind: Issuable::Issue,
+            project_id: 101,
+            iid: 12,
+            op: WriteOp::PostTime {
+                duration: "30m".into(),
+                summary: Some("Replay".into()),
+                issuable_id: None,
+            },
+        };
+        write.apply(&demo, Some(queued)).await.unwrap();
+        let logs = demo
+            .list_timelogs(at(queued), &Progress::default())
+            .await
+            .unwrap();
+        let replay = logs.iter().find(|t| t.summary == "Replay").unwrap();
+        assert_eq!(replay.spent_at, queued);
     }
 
     #[tokio::test]

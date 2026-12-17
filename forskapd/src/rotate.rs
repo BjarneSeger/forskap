@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, Days, NaiveDate, NaiveTime, TimeDelta, Utc};
+use jiff::{SignedDuration, Timestamp, ToSpan, civil::Date, tz::Offset};
 use tokio::sync::Notify;
 use tracing::{debug, error, info, warn};
 
@@ -29,7 +29,7 @@ use crate::handlers::{ConnState, Handlers, Session, SessionSlot};
 use crate::secrets::{Credentials, Token, Unlock};
 
 /// Widest spread of the rotation point between machines.
-const SPREAD_MAX: TimeDelta = TimeDelta::hours(24);
+const SPREAD_MAX: SignedDuration = SignedDuration::from_hours(24);
 
 /// Keychain writes tried before the session is swapped without one.
 const KEYCHAIN_ATTEMPTS: u32 = 4;
@@ -111,7 +111,7 @@ impl Rotation {
         &self,
         client: &Arc<dyn GitlabApi>,
         auth: &AuthConfig,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> TokenReport {
         let unsaved = self.unsaved.load(Ordering::SeqCst);
         let status = self.status.lock().unwrap();
@@ -132,12 +132,12 @@ impl Rotation {
         let (at, skipped) = match (planned, status.left_alone) {
             (Some(Plan::Idle(why)), _) => (None, Some(why.describe().to_string())),
             (Some(Plan::At(_)), Some(why)) => (None, Some(why.to_string())),
-            (Some(Plan::At(at)), None) => (Some(at.timestamp()), None),
+            (Some(Plan::At(at)), None) => (Some(at.as_second()), None),
             (None, _) => (None, None),
         };
         let expires = status.info.as_ref().and_then(|info| info.expires_at);
         TokenReport {
-            expires_at: expires.map(|d| expiry(d).timestamp()),
+            expires_at: expires.and_then(expiry).map(Timestamp::as_second),
             rotates: at.is_some(),
             at,
             skipped,
@@ -216,13 +216,13 @@ impl Why {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Plan {
     /// Rotate once this moment has passed.
-    At(DateTime<Utc>),
+    At(Timestamp),
     Idle(Why),
 }
 
 /// The moment a token expiring on `date` dies.
-fn expiry(date: NaiveDate) -> DateTime<Utc> {
-    date.and_time(NaiveTime::MIN).and_utc()
+fn expiry(date: Date) -> Option<Timestamp> {
+    Offset::UTC.to_timestamp(date.at(0, 0, 0, 0)).ok()
 }
 
 /// Whether and when the token rotates: once less than `rotate_before` is
@@ -230,11 +230,11 @@ fn expiry(date: NaiveDate) -> DateTime<Utc> {
 /// token doesn't rotate at every look. `spread` in `[0, 1)` moves it earlier
 /// by up to half of that, a day at most: machines sharing the keychain must
 /// not rotate at the same moment, the later one would revoke the new token.
-fn plan(auth: &AuthConfig, info: &TokenInfo, now: DateTime<Utc>, spread: f64) -> Plan {
+fn plan(auth: &AuthConfig, info: &TokenInfo, now: Timestamp, spread: f64) -> Plan {
     if auth.rotate == RotatePolicy::Never {
         return Plan::Idle(Why::Disabled);
     }
-    let Some(expires) = info.expires_at.map(expiry) else {
+    let Some(expires) = info.expires_at.and_then(expiry) else {
         return Plan::Idle(Why::NoExpiry);
     };
     let has = |scope: &str| info.scopes.iter().any(|s| s == scope);
@@ -249,35 +249,36 @@ fn plan(auth: &AuthConfig, info: &TokenInfo, now: DateTime<Utc>, spread: f64) ->
     if now >= expires {
         return Plan::Idle(Why::Expired);
     }
-    let mut lead = TimeDelta::from_std(auth.rotate_before()).unwrap_or(TimeDelta::MAX);
+    let mut lead = SignedDuration::try_from(auth.rotate_before()).unwrap_or(SignedDuration::MAX);
     if let Some(created) = info.created_at.filter(|c| *c < expires) {
-        lead = lead.min((expires - created) / 3);
+        lead = lead.min(expires.duration_since(created) / 3);
     }
-    let width = (lead / 2).min(SPREAD_MAX).num_seconds() as f64;
-    let early = TimeDelta::seconds((width * spread.clamp(0.0, 1.0)) as i64);
+    let width = (lead / 2).min(SPREAD_MAX).as_secs() as f64;
+    let early = SignedDuration::from_secs((width * spread.clamp(0.0, 1.0)) as i64);
     Plan::At(
         expires
-            .checked_sub_signed(lead)
-            .and_then(|at| at.checked_sub_signed(early))
-            .unwrap_or(DateTime::<Utc>::MIN_UTC),
+            .checked_sub(lead)
+            .and_then(|at| at.checked_sub(early))
+            .unwrap_or(Timestamp::MIN),
     )
 }
 
 /// The expiry to ask for: as many days from `today` as the token had from
 /// its creation. `None` (GitLab's default) if its lifetime is unknown.
-fn new_expiry(info: &TokenInfo, today: NaiveDate) -> Option<NaiveDate> {
+fn new_expiry(info: &TokenInfo, today: Date) -> Option<Date> {
     let old = info.expires_at?;
-    let days = (old - info.created_at?.date_naive()).num_days().max(1) as u64;
-    let same_length = today.checked_add_days(Days::new(days))?;
+    let created = Offset::UTC.to_datetime(info.created_at?).date();
+    let days = (old - created).get_days().max(1);
+    let same_length = today.checked_add(days.days()).ok()?;
     // A token living one day would get its own expiry back.
-    Some(same_length.max(old.checked_add_days(Days::new(1))?))
+    Some(same_length.max(old.tomorrow().ok()?))
 }
 
 /// The supervisor's side effects, abstracted so its state machine can be
 /// unit-tested without a keychain or a live GitLab.
 #[async_trait::async_trait]
 trait Env: Send + Sync + 'static {
-    fn now(&self) -> DateTime<Utc>;
+    fn now(&self) -> Timestamp;
     async fn load(&self) -> Result<Option<Credentials>>;
     async fn store(&self, creds: &Credentials) -> Result<()>;
     async fn forget(&self) -> Result<()>;
@@ -290,8 +291,8 @@ struct Live(Arc<Handlers>);
 
 #[async_trait::async_trait]
 impl Env for Live {
-    fn now(&self) -> DateTime<Utc> {
-        Utc::now()
+    fn now(&self) -> Timestamp {
+        Timestamp::now()
     }
 
     // A rotation runs in the background: it never asks for an unlock, and a
@@ -347,7 +348,7 @@ fn random_unit() -> f64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Note {
     Idle(Why),
-    At(DateTime<Utc>),
+    At(Timestamp),
     /// The keychain holds other credentials than the session.
     Foreign,
 }
@@ -456,18 +457,13 @@ impl<E: Env> Supervisor<E> {
             if watch.note(Note::At(at)) {
                 info!(at = %at, "GitLab token rotation scheduled");
             }
-            let left = (at - now).to_std().unwrap_or(self.pacing.recheck);
+            let left = Duration::try_from(at.duration_since(now)).unwrap_or(self.pacing.recheck);
             return left.min(self.pacing.recheck);
         }
         self.rotate(&session, &info, now).await
     }
 
-    async fn rotate(
-        &mut self,
-        session: &Session,
-        info: &TokenInfo,
-        now: DateTime<Utc>,
-    ) -> Duration {
+    async fn rotate(&mut self, session: &Session, info: &TokenInfo, now: Timestamp) -> Duration {
         // A machine sharing the keychain may have rotated already; rotating
         // with the token it revoked could cost its successor too.
         match self.env.load().await {
@@ -493,7 +489,7 @@ impl<E: Env> Supervisor<E> {
             }
         }
 
-        let wanted = new_expiry(info, now.date_naive());
+        let wanted = new_expiry(info, Offset::UTC.to_datetime(now).date());
         let rotated = match session.gitlab.rotate_token(wanted).await {
             // Most likely past the instance's maximum lifetime.
             Err(Error::Rejected { detail, .. }) if wanted.is_some() => {
@@ -641,11 +637,10 @@ impl<E: Env> Supervisor<E> {
 
     /// The unix second `wait` from now, by the supervisor's clock.
     fn after(&self, wait: Duration) -> i64 {
-        let wait = TimeDelta::from_std(wait).unwrap_or(TimeDelta::MAX);
         self.env
             .now()
-            .checked_add_signed(wait)
-            .map_or(i64::MAX, |at| at.timestamp())
+            .checked_add(wait)
+            .map_or(i64::MAX, |at| at.as_second())
     }
 
     /// Sort a GitLab failure: retry with backoff, leave a dead token to the
@@ -756,12 +751,12 @@ mod tests {
 
     const HOST: &str = "gitlab.test";
 
-    fn at(s: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(s).unwrap().to_utc()
+    fn at(s: &str) -> Timestamp {
+        s.parse().unwrap()
     }
 
-    fn day(s: &str) -> NaiveDate {
-        NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    fn day(s: &str) -> Date {
+        s.parse().unwrap()
     }
 
     /// A token with `scopes`, created and expiring as given.
@@ -788,7 +783,7 @@ mod tests {
     type Hook = Box<dyn FnOnce() + Send>;
 
     struct FakeEnv {
-        now: DateTime<Utc>,
+        now: Timestamp,
         keychain: Mutex<Option<Credentials>>,
         load_failures: AtomicUsize,
         store_failures: AtomicUsize,
@@ -835,7 +830,7 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Env for FakeEnv {
-        fn now(&self) -> DateTime<Utc> {
+        fn now(&self) -> Timestamp {
             self.now
         }
 
@@ -1056,6 +1051,21 @@ mod tests {
     }
 
     #[test]
+    fn renewal_counts_utc_dates_across_leap_day() {
+        let info = token(
+            &["self_rotate"],
+            "2028-02-29T00:30:00+01:00",
+            Some("2028-03-02"),
+        );
+        assert_eq!(expiry(day("2028-02-29")), Some(at("2028-02-29T00:00:00Z")));
+        assert_eq!(
+            new_expiry(&info, day("2028-03-01")),
+            Some(day("2028-03-04"))
+        );
+        assert_eq!(new_expiry(&info, Date::MAX), None);
+    }
+
+    #[test]
     fn the_new_token_lives_as_long_as_the_old_one() {
         assert_eq!(
             new_expiry(&yearly(), day("2026-12-24")),
@@ -1084,7 +1094,7 @@ mod tests {
         assert_eq!(rig.fake.token_info_calls(), 1);
         assert!(rig.fake.rotations().is_empty());
         let client: Arc<dyn GitlabApi> = rig.fake.clone();
-        let expires = Some(at("2026-12-31T00:00:00Z").timestamp());
+        let expires = Some(at("2026-12-31T00:00:00Z").as_second());
         let scoped = rig
             .rotation
             .report(&client, &auth(RotatePolicy::Scoped), rig.env.now);
@@ -1142,7 +1152,7 @@ mod tests {
             .report(&fresh.gitlab, &auth(RotatePolicy::Scoped), rig.env.now);
         assert_eq!(
             (report.expires_at, report.rotates),
-            (Some(at("2027-12-25T00:00:00Z").timestamp()), true)
+            (Some(at("2027-12-25T00:00:00Z").as_second()), true)
         );
     }
 
@@ -1258,7 +1268,7 @@ mod tests {
         let Plan::At(due) = plan(&scoped, &yearly(), rig.env.now, 0.5) else {
             panic!("a year-long self_rotate token rotates");
         };
-        assert_eq!((report.at, report.rotates), (Some(due.timestamp()), true));
+        assert_eq!((report.at, report.rotates), (Some(due.as_second()), true));
         assert_eq!((&report.skipped, &report.last_error), (&None, &None));
 
         let off = rig
@@ -1294,7 +1304,7 @@ mod tests {
             why.starts_with("reading the GitLab token's expiry failed"),
             "{why}"
         );
-        let now = at("2026-12-25T09:00:00Z").timestamp();
+        let now = at("2026-12-25T09:00:00Z").as_second();
         assert_eq!(report.retry_at, Some(now + 30));
 
         // The rotation itself failing keeps what is known about the token.

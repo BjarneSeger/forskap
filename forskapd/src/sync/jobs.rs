@@ -10,6 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use jiff::{Timestamp, tz::Offset};
 use tracing::{info, warn};
 
 use super::avatars::{self, Avatar, AvatarDir};
@@ -19,6 +20,7 @@ use super::model::{
 };
 use super::schedule::{Cadence, JobState, UNAVAILABLE_AFTER, fingerprint};
 use super::store::{Commit, RowScope, Stored, View};
+use super::timestamp_from_secs;
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::gitlab::{GitlabApi, Issuable, Listing, Progress};
@@ -385,10 +387,10 @@ pub struct FetchCtx {
 
 impl FetchCtx {
     /// `updated_after` for a delta run, `None` for a full one.
-    fn updated_after(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+    fn updated_after(&self) -> Option<Timestamp> {
         (!self.full).then(|| {
             let cursor = self.state.last_ok.saturating_sub(DELTA_OVERLAP_SECS);
-            chrono::DateTime::from_timestamp(cursor as i64, 0).unwrap_or_default()
+            timestamp_from_secs(cursor).unwrap_or_default()
         })
     }
 }
@@ -577,7 +579,7 @@ async fn avatar(ctx: &FetchCtx, project_id: i64) -> Result<Staged> {
 /// of `views` lists.
 async fn capped_rows<R: Stored + Dated>(
     ctx: &FetchCtx,
-    listing: impl Fn(Option<chrono::DateTime<chrono::Utc>>) -> Listing,
+    listing: impl Fn(Option<Timestamp>) -> Listing,
     owner: i64,
     views: &'static [&'static str],
 ) -> Result<Staged> {
@@ -600,13 +602,8 @@ async fn capped_rows<R: Stored + Dated>(
         // jumps to a page already read. A delta from the walk's start finds
         // it before the reconcile would drop it.
         let since = ctx.started.saturating_sub(DELTA_OVERLAP_SECS);
-        let late: Vec<R> = fetch_rows(
-            ctx,
-            &listing(chrono::DateTime::from_timestamp(since as i64, 0)),
-            Some(cap),
-            |_| {},
-        )
-        .await?;
+        let late: Vec<R> =
+            fetch_rows(ctx, &listing(timestamp_from_secs(since)), Some(cap), |_| {}).await?;
         let seen: HashSet<RowKey> = late.iter().map(Resource::key).collect();
         fetched.retain(|r| !seen.contains(&r.key()));
         fetched.extend(late);
@@ -733,11 +730,11 @@ async fn view<R: Stored + Dated>(
 /// replaces the view, so an issue that aged out of the window leaves it.
 async fn recent_issues(
     ctx: &FetchCtx,
-    listing: fn(chrono::DateTime<chrono::Utc>) -> Listing,
+    listing: fn(Timestamp) -> Listing,
     name: &'static str,
 ) -> Result<Staged> {
     let since = ctx.started.saturating_sub(ctx.windows.tracked);
-    let since = chrono::DateTime::from_timestamp(since as i64, 0).unwrap_or_default();
+    let since = timestamp_from_secs(since).unwrap_or_default();
     view::<Issue>(ctx, listing(since), name, Job::ProjectIssues).await
 }
 
@@ -752,10 +749,8 @@ async fn events(ctx: &FetchCtx) -> Result<Staged> {
     };
     // `after` is an exclusive date in the instance's time zone: two days
     // back cover any zone, and the upserts dedupe the overlap.
-    let after = chrono::DateTime::from_timestamp(from.saturating_sub(86_400) as i64, 0)
-        .unwrap_or_default()
-        .date_naive()
-        .pred_opt();
+    let start = timestamp_from_secs(from.saturating_sub(86_400)).unwrap_or_default();
+    let after = Offset::UTC.to_datetime(start).date().yesterday().ok();
     let fetched: Vec<Event> = fetch_rows(ctx, &Listing::Events { after }, None, |_: &mut Event| {})
         .await?
         .into_iter()
@@ -772,7 +767,7 @@ async fn events(ctx: &FetchCtx) -> Result<Staged> {
 /// in GitLab disappear here too; `prune` also drops everything older.
 async fn timelogs(ctx: &FetchCtx, window: u64, prune: bool) -> Result<Staged> {
     let since = ctx.started.saturating_sub(window);
-    let since_dt = chrono::DateTime::from_timestamp(since as i64, 0).unwrap_or_default();
+    let since_dt = timestamp_from_secs(since).unwrap_or_default();
     let (fetched, unreadable): (Vec<Timelog>, Vec<Timelog>) = ctx
         .gitlab
         .list_timelogs(since_dt, &ctx.progress)
@@ -835,6 +830,7 @@ mod tests {
         FakeErr, FakeGitlab, PNG, RECENT_ASSIGNED_PATH, RECENT_AUTHORED_PATH, epic_json,
         event_json, issue_json, template_path,
     };
+    use jiff::ToSpan;
     use serde_json::json;
 
     const DAY: u64 = 86_400;
@@ -936,7 +932,7 @@ mod tests {
         run(&s, job, ctx(&fake, false, NOW - 3600)).await;
         let view = s.view(RECENT_AUTHORED_ISSUES).unwrap().unwrap();
         assert_eq!(view.keys, [(8, 4)]);
-        let updated_after = chrono::DateTime::from_timestamp((NOW - 30 * DAY) as i64, 0).unwrap();
+        let updated_after = timestamp_from_secs(NOW - 30 * DAY).unwrap();
         assert_eq!(
             fake.calls_to(RECENT_AUTHORED_PATH),
             [
@@ -1247,7 +1243,6 @@ mod tests {
         run(&s, Job::ProjectIssues(7), ctx(&fake, true, NOW - 3600)).await;
         assert_eq!(s.issues.keys(RowScope::All).unwrap(), [(7, 1)]);
 
-        let after = |secs: u64| chrono::DateTime::from_timestamp(secs as i64, 0);
         let cursors: Vec<_> = fake
             .calls_to("projects/7/issues")
             .into_iter()
@@ -1260,10 +1255,10 @@ mod tests {
             cursors,
             [
                 None,
-                after(NOW - 300),
-                after(NOW - 3600 - 300),
+                timestamp_from_secs(NOW - 300),
+                timestamp_from_secs(NOW - 3600 - 300),
                 None,
-                after(NOW - 300),
+                timestamp_from_secs(NOW - 300),
             ],
             "a full walk is followed by a delta from its start; a delta's \
              cursor overlaps the previous run"
@@ -1534,10 +1529,8 @@ mod tests {
 
         run(&s, Job::Events, ctx(&fake, false, NOW - 3600)).await;
         let two_days_before = |secs: u64| {
-            chrono::DateTime::from_timestamp(secs as i64, 0)
-                .unwrap()
-                .date_naive()
-                .checked_sub_days(chrono::Days::new(2))
+            let at = timestamp_from_secs(secs).unwrap();
+            Some(Offset::UTC.to_datetime(at).date() - 2.days())
         };
         assert_eq!(
             fake.calls_to("events"),
@@ -1624,7 +1617,7 @@ mod tests {
         assert_eq!(ids(&s), [2]);
         assert_eq!(
             fake.timelog_calls()[1],
-            chrono::DateTime::from_timestamp((NOW - DAY) as i64, 0).unwrap()
+            timestamp_from_secs(NOW - DAY).unwrap()
         );
     }
 

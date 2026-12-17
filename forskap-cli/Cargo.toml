@@ -17,7 +17,7 @@ proptest.workspace = true
 [dependencies]
 anstyle.workspace = true
 anyhow.workspace = true
-chrono.workspace = true
+jiff = { workspace = true, features = ["tz-system", "tzdb-zoneinfo"] }
 clap.workspace = true
 clap_complete.workspace = true
 confique.workspace = true

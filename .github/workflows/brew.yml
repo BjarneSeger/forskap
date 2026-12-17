@@ -89,6 +89,7 @@ jobs:
           taps="$(brew --repository)/Library/Taps/bjarneseger"
           mkdir -p "$taps"
           ln -s "$GITHUB_WORKSPACE" "$taps/homebrew-forskap"
+          brew trust --formula bjarneseger/forskap/forskap
           brew info bjarneseger/forskap/forskap
 
       # Checkout mode never downloads the release the committed formula

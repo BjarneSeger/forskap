@@ -3,8 +3,8 @@
 //! and how the daemon stands.
 
 use anyhow::Result;
-use chrono::{DateTime, Utc};
 use forskap_api::{TokenRotation, VarlinkClientInterface};
+use jiff::Timestamp;
 
 use crate::cli::OutputFormat;
 use crate::cmd::status::stands;
@@ -33,7 +33,7 @@ pub async fn run(format: OutputFormat) -> Result<()> {
                 Some(locked) => {
                     let status = client.get_status().call().await.ok();
                     let standing = status.and_then(|s| s.dormancy);
-                    let now = Utc::now().timestamp();
+                    let now = Timestamp::now().as_second();
                     standing.and_then(|s| stands(&s, locked, said.as_deref(), now))
                 }
                 None => None,
@@ -56,7 +56,7 @@ pub async fn run(format: OutputFormat) -> Result<()> {
             "rotation": me.rotation,
         }),
         |_| {
-            let (rotation, now) = (me.rotation.as_ref(), Utc::now());
+            let (rotation, now) = (me.rotation.as_ref(), Timestamp::now());
             outln!("{}", logged_in(&me.host, &me.username, me.user_id))?;
             outln!(
                 "{}",
@@ -87,10 +87,10 @@ pub fn token_line_styled(
     expires_at: Option<i64>,
     rotates: bool,
     rotation: Option<&TokenRotation>,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> String {
     let line = token_line(expires_at, rotates, rotation, now);
-    let left = expires_at.map(|secs| secs - now.timestamp());
+    let left = expires_at.map(|secs| secs - now.as_second());
     match left {
         Some(left) if left <= 0 => style::error(&line).to_string(),
         Some(left) if !rotates && left < EXPIRY_WARN_SECS => style::warning(&line).to_string(),
@@ -104,17 +104,17 @@ pub fn token_line(
     expires_at: Option<i64>,
     rotates: bool,
     rotation: Option<&TokenRotation>,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> String {
-    let Some(expires) = expires_at.and_then(|secs| DateTime::from_timestamp(secs, 0)) else {
+    let Some(expires) = expires_at.and_then(|secs| Timestamp::from_second(secs).ok()) else {
         return "The token has no known expiry date.".to_string();
     };
     let on = rotation
         .and_then(|r| r.at)
-        .and_then(|secs| DateTime::from_timestamp(secs, 0));
+        .and_then(|secs| Timestamp::from_second(secs).ok());
     let skipped = rotation.and_then(|r| r.skipped.as_deref());
     let rotation = match (rotates, on, skipped) {
-        (true, Some(on), _) => format!("the daemon rotates it on {}", on.format("%Y-%m-%d")),
+        (true, Some(on), _) => format!("the daemon rotates it on {}", on.strftime("%F")),
         (true, None, _) => "the daemon rotates it before that".to_string(),
         (false, _, Some(why)) => format!("it is not rotated: {why}"),
         (false, _, None) => "automatic rotation is off".to_string(),
@@ -124,13 +124,13 @@ pub fn token_line(
 
 /// What the rotation has to report beyond that sentence: an attempt that
 /// failed, and a rotated token that hasn't reached the keychain.
-pub fn rotation_notes(rotation: Option<&TokenRotation>, now: DateTime<Utc>) -> Vec<String> {
+pub fn rotation_notes(rotation: Option<&TokenRotation>, now: Timestamp) -> Vec<String> {
     let Some(rotation) = rotation else {
         return Vec::new();
     };
     let mut notes = Vec::new();
     if let Some(error) = &rotation.last_error {
-        let next = rotation.retry_at.map(|at| at - now.timestamp());
+        let next = rotation.retry_at.map(|at| at - now.as_second());
         notes.push(match next {
             Some(secs) if secs > 0 => format!("{error}; the next attempt comes in {}.", span(secs)),
             _ => format!("{error}."),
@@ -149,11 +149,11 @@ pub fn rotation_notes(rotation: Option<&TokenRotation>, now: DateTime<Utc>) -> V
 
 /// When the token expires, or that it did: `expires on 2026-12-31 (in 6
 /// days)`, `expired on 2026-12-24`.
-pub fn expiry(expires: DateTime<Utc>, now: DateTime<Utc>) -> String {
-    let date = expires.format("%Y-%m-%d");
-    let left = expires - now;
-    match (left.num_days(), left.num_hours()) {
-        _ if left <= chrono::TimeDelta::zero() => format!("expired on {date}"),
+pub fn expiry(expires: Timestamp, now: Timestamp) -> String {
+    let date = expires.strftime("%F");
+    let hours = expires.duration_since(now).as_hours();
+    match (hours / 24, hours) {
+        _ if expires <= now => format!("expired on {date}"),
         (0, 0) => format!("expires on {date} (in less than an hour)"),
         (0, 1) => format!("expires on {date} (in 1 hour)"),
         (0, hours) => format!("expires on {date} (in {hours} hours)"),
@@ -166,14 +166,14 @@ pub fn expiry(expires: DateTime<Utc>, now: DateTime<Utc>) -> String {
 mod tests {
     use super::*;
 
-    fn at(s: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(s).unwrap().to_utc()
+    fn at(s: &str) -> Timestamp {
+        s.parse().unwrap()
     }
 
     #[test]
     fn token_line_tells_expiry_and_rotation() {
         let now = at("2026-12-24T09:00:00Z");
-        let expires = |s: &str| Some(at(s).timestamp());
+        let expires = |s: &str| Some(at(s).as_second());
         for (expires_at, rotates, line) in [
             (
                 expires("2026-12-31T00:00:00Z"),
@@ -221,9 +221,9 @@ mod tests {
     #[test]
     fn token_line_says_when_it_rotates_or_why_not() {
         let now = at("2026-12-01T09:00:00Z");
-        let expires = Some(at("2026-12-31T00:00:00Z").timestamp());
+        let expires = Some(at("2026-12-31T00:00:00Z").as_second());
         let due = TokenRotation {
-            at: Some(at("2026-12-21T08:14:00Z").timestamp()),
+            at: Some(at("2026-12-21T08:14:00Z").as_second()),
             ..rotation()
         };
         assert_eq!(
@@ -260,7 +260,7 @@ mod tests {
 
         let failed = TokenRotation {
             last_error: Some("rotating the GitLab token failed: network error: reset".to_string()),
-            retry_at: Some(now.timestamp() + 240),
+            retry_at: Some(now.as_second() + 240),
             ..rotation()
         };
         assert_eq!(
@@ -283,7 +283,7 @@ mod tests {
     fn token_line_colours_by_urgency() {
         style::force(true);
         let now = at("2026-12-24T09:00:00Z");
-        let expires = |s: &str| Some(at(s).timestamp());
+        let expires = |s: &str| Some(at(s).as_second());
         let styled = |expires_at, rotates| token_line_styled(expires_at, rotates, None, now);
         assert!(
             styled(expires("2026-12-24T00:00:00Z"), true).starts_with("\x1b[31mThe token expired")

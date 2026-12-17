@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use gitlab::api::{AsyncQuery, UrlBase};
+use jiff::{Timestamp, civil::Date, tz::Offset};
 use tracing::{info, instrument, warn};
 
 use crate::error::{Error, Result};
@@ -78,9 +79,9 @@ pub struct GitlabClient {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokenInfo {
     pub scopes: Vec<String>,
-    pub created_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub created_at: Option<Timestamp>,
     /// The token dies at the start of this day (UTC); `None` never expires.
-    pub expires_at: Option<chrono::NaiveDate>,
+    pub expires_at: Option<Date>,
 }
 
 /// The successor of a rotated token. The old one is revoked already.
@@ -134,28 +135,28 @@ pub enum Listing {
     /// Every issue of a project, all states; `updated_after` for a delta.
     ProjectIssues {
         project_id: i64,
-        updated_after: Option<chrono::DateTime<chrono::Utc>>,
+        updated_after: Option<Timestamp>,
     },
     ProjectMergeRequests {
         project_id: i64,
-        updated_after: Option<chrono::DateTime<chrono::Utc>>,
+        updated_after: Option<Timestamp>,
     },
     /// Every issue the token can see (`scope=all`).
     AllIssues {
-        updated_after: Option<chrono::DateTime<chrono::Utc>>,
+        updated_after: Option<Timestamp>,
     },
     AllMergeRequests {
-        updated_after: Option<chrono::DateTime<chrono::Utc>>,
+        updated_after: Option<Timestamp>,
     },
     /// Issues the user authored, all states, updated at or after
     /// `updated_after`.
     RecentAuthoredIssues {
-        updated_after: chrono::DateTime<chrono::Utc>,
+        updated_after: Timestamp,
     },
     /// Issues assigned to the user, all states, updated at or after
     /// `updated_after`.
     RecentAssignedIssues {
-        updated_after: chrono::DateTime<chrono::Utc>,
+        updated_after: Timestamp,
     },
     /// Projects the user is a member of.
     MemberProjects,
@@ -166,18 +167,25 @@ pub enum Listing {
     /// GitLab Premium: other instances answer 403 or 404.
     GroupEpics {
         group_id: i64,
-        updated_after: Option<chrono::DateTime<chrono::Utc>>,
+        updated_after: Option<Timestamp>,
     },
     /// A project's boards, lists embedded.
-    ProjectBoards { project_id: i64 },
+    ProjectBoards {
+        project_id: i64,
+    },
     /// A project's description templates of one kind (its issue or merge
     /// request templates), names only: the content is one
     /// [`GitlabApi::description_template`] each.
-    ProjectTemplates { project_id: i64, kind: Issuable },
+    ProjectTemplates {
+        project_id: i64,
+        kind: Issuable,
+    },
     /// The user's own contribution events created after `after` (a date;
     /// GitLab compares exclusively). Oldest first: a new event lands behind
     /// the walk instead of shifting every later page.
-    Events { after: Option<chrono::NaiveDate> },
+    Events {
+        after: Option<Date>,
+    },
     /// One issue or MR by its iid, for its global id.
     Issuable {
         kind: Issuable,
@@ -213,14 +221,8 @@ impl Listing {
     }
 
     pub fn params(&self) -> Vec<(&'static str, String)> {
-        let after = |t: &Option<chrono::DateTime<chrono::Utc>>| {
-            t.map(|t| {
-                (
-                    "updated_after",
-                    t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-                )
-            })
-        };
+        let after =
+            |t: &Option<Timestamp>| t.map(|t| ("updated_after", t.strftime("%FT%TZ").to_string()));
         let mut params = match self {
             Self::AssignedIssues | Self::AssignedMergeRequests => vec![
                 ("scope", "assigned_to_me".into()),
@@ -269,7 +271,7 @@ impl Listing {
             Self::ProjectBoards { .. } | Self::ProjectTemplates { .. } => Vec::new(),
             Self::Events { after } => {
                 let mut p = vec![("sort", "asc".into())];
-                p.extend(after.map(|d| ("after", d.format("%Y-%m-%d").to_string())));
+                p.extend(after.map(|d| ("after", d.to_string())));
                 p
             }
             Self::Issuable { iid, .. } => vec![("iids[]", iid.to_string())],
@@ -337,7 +339,7 @@ pub trait GitlabApi: Send + Sync {
         issuable_id: i64,
         duration: &str,
         summary: &str,
-        spent_at: chrono::DateTime<chrono::Utc>,
+        spent_at: Timestamp,
     ) -> Result<()>;
 
     async fn close(&self, kind: Issuable, project_id: i64, iid: i64) -> Result<()>;
@@ -382,11 +384,7 @@ pub trait GitlabApi: Send + Sync {
     /// whose issue or MR the user can no longer read comes with `iid` 0: it
     /// exists, but its details are gone. `progress` learns the rows of each
     /// page; GitLab announces no total here.
-    async fn list_timelogs(
-        &self,
-        since: chrono::DateTime<chrono::Utc>,
-        progress: &Progress,
-    ) -> Result<Vec<Timelog>>;
+    async fn list_timelogs(&self, since: Timestamp, progress: &Progress) -> Result<Vec<Timelog>>;
 
     /// A project's avatar image as uploaded; `None` when GitLab has none to
     /// serve (no avatar, or an instance older than 16.9 without the endpoint).
@@ -398,7 +396,7 @@ pub trait GitlabApi: Send + Sync {
     /// Replace the client's token by a new one expiring at `expires_at`
     /// (GitLab's default lifetime if `None`). On success the client's own
     /// token is revoked: every later call through it fails with a 401.
-    async fn rotate_token(&self, expires_at: Option<chrono::NaiveDate>) -> Result<RotatedToken>;
+    async fn rotate_token(&self, expires_at: Option<Date>) -> Result<RotatedToken>;
 }
 
 impl GitlabClient {
@@ -560,13 +558,13 @@ impl GitlabApi for GitlabClient {
         issuable_id: i64,
         duration: &str,
         summary: &str,
-        spent_at: chrono::DateTime<chrono::Utc>,
+        spent_at: Timestamp,
     ) -> Result<()> {
         let endpoint = TimelogCreate {
             issuable_id: format!("gid://gitlab/{}/{issuable_id}", kind.gid_type()),
             time_spent: duration,
             summary,
-            spent_at: spent_at.to_rfc3339(),
+            spent_at: spent_at.display_with_offset(Offset::UTC).to_string(),
         };
 
         let raw: serde_json::Value = endpoint.query_async(&self.inner).await.map_err(classify)?;
@@ -684,16 +682,12 @@ impl GitlabApi for GitlabClient {
     /// Returns entries with `spent_at >= since`, newest first. Catches time
     /// logged via the web UI or other clients.
     #[instrument(skip(self, progress))]
-    async fn list_timelogs(
-        &self,
-        since: chrono::DateTime<chrono::Utc>,
-        progress: &Progress,
-    ) -> Result<Vec<Timelog>> {
+    async fn list_timelogs(&self, since: Timestamp, progress: &Progress) -> Result<Vec<Timelog>> {
         let mut out = Vec::new();
         let mut after: Option<String> = None;
         loop {
             let endpoint = MyTimelogs {
-                start_time: since.to_rfc3339(),
+                start_time: since.display_with_offset(Offset::UTC).to_string(),
                 after: after.clone(),
             };
             // A read is idempotent, so a momentary network blip is absorbed
@@ -739,7 +733,7 @@ impl GitlabApi for GitlabClient {
     }
 
     #[instrument(skip(self))]
-    async fn rotate_token(&self, expires_at: Option<chrono::NaiveDate>) -> Result<RotatedToken> {
+    async fn rotate_token(&self, expires_at: Option<Date>) -> Result<RotatedToken> {
         // Never retried in here: whether a failed attempt may be repeated is
         // the caller's decision, the old token may be gone already.
         let raw: serde_json::Value = RotateSelfTokenEndpoint { expires_at }
@@ -785,7 +779,7 @@ impl gitlab::api::Endpoint for SelfTokenEndpoint {
 
 /// `POST /personal_access_tokens/self/rotate`
 struct RotateSelfTokenEndpoint {
-    expires_at: Option<chrono::NaiveDate>,
+    expires_at: Option<Date>,
 }
 
 impl gitlab::api::Endpoint for RotateSelfTokenEndpoint {
@@ -801,7 +795,7 @@ impl gitlab::api::Endpoint for RotateSelfTokenEndpoint {
         let Some(expires_at) = self.expires_at else {
             return Ok(None);
         };
-        let body = serde_json::json!({"expires_at": expires_at.format("%Y-%m-%d").to_string()});
+        let body = serde_json::json!({"expires_at": expires_at.to_string()});
         Ok(Some(("application/json", serde_json::to_vec(&body)?)))
     }
 }
@@ -818,16 +812,13 @@ fn token_info_from(raw: &serde_json::Value) -> Result<TokenInfo> {
         serde_json::Value::Null => None,
         v => Some(
             v.as_str()
-                .and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+                .and_then(|s| Date::strptime("%F", s).ok())
                 .ok_or_else(|| Error::Gitlab(format!("unparsable token expiry: {v}")))?,
         ),
     };
     Ok(TokenInfo {
         scopes,
-        created_at: raw["created_at"]
-            .as_str()
-            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-            .map(|d| d.to_utc()),
+        created_at: raw["created_at"].as_str().and_then(|s| s.parse().ok()),
         expires_at,
     })
 }
@@ -1408,8 +1399,9 @@ fn timelog_from_node(n: &serde_json::Value) -> Option<Timelog> {
     let spent_at = n["spentAt"].as_str().unwrap_or("");
     Some(Timelog {
         id,
-        spent_at: chrono::DateTime::parse_from_rfc3339(spent_at)
-            .map(|d| d.timestamp().max(0) as u64)
+        spent_at: spent_at
+            .parse::<Timestamp>()
+            .map(|d| d.as_second().max(0) as u64)
             .unwrap_or(0),
         kind,
         project_id: parse_gid(n["project"]["id"].as_str().unwrap_or(""))
@@ -1981,7 +1973,7 @@ mod tests {
             rl_name: String::new(),
             rl_observed: 0,
             rl_remaining: 0,
-            rl_reset: chrono::DateTime::UNIX_EPOCH,
+            rl_reset: Default::default(),
             retry_after: Duration::from_secs(secs),
         };
         assert!(matches!(
@@ -2004,7 +1996,7 @@ mod tests {
     /// silently changes which rows the store holds.
     #[test]
     fn listings_render_path_and_query() {
-        let t = chrono::DateTime::<chrono::Utc>::from_timestamp(1_782_900_000, 0);
+        let t = Timestamp::new(1_782_900_000, 123_456_789).ok();
         let q = |l: &Listing| {
             l.params()
                 .into_iter()
@@ -2083,7 +2075,7 @@ mod tests {
             ),
             (
                 Listing::Events {
-                    after: chrono::NaiveDate::from_ymd_opt(2026, 6, 30),
+                    after: Some(jiff::civil::date(2026, 6, 30)),
                 },
                 "events",
                 "after=2026-06-30&sort=asc",
@@ -2315,7 +2307,7 @@ mod tests {
         assert_eq!(SelfTokenEndpoint.method(), http::Method::GET);
 
         let rotate = RotateSelfTokenEndpoint {
-            expires_at: chrono::NaiveDate::from_ymd_opt(2027, 1, 31),
+            expires_at: Some(jiff::civil::date(2027, 1, 31)),
         };
         assert_eq!(rotate.endpoint(), "personal_access_tokens/self/rotate");
         assert_eq!(rotate.method(), http::Method::POST);
@@ -2341,22 +2333,21 @@ mod tests {
         let info = token_info_from(&raw).unwrap();
         assert_eq!(info.scopes, ["api", "self_rotate"]);
         assert_eq!(
-            info.created_at.map(|d| d.timestamp()),
+            info.created_at.map(|d| d.as_second()),
             Some(1_767_261_600),
             "{info:?}"
         );
-        assert_eq!(
-            info.expires_at,
-            chrono::NaiveDate::from_ymd_opt(2026, 12, 31)
-        );
+        assert_eq!(info.expires_at, Some(jiff::civil::date(2026, 12, 31)));
 
         let forever = serde_json::json!({"scopes": [], "expires_at": null});
         let info = token_info_from(&forever).unwrap();
         assert_eq!((info.expires_at, info.created_at), (None, None));
 
         assert!(token_info_from(&serde_json::json!({"expires_at": null})).is_err());
-        let garbled = serde_json::json!({"scopes": [], "expires_at": "soon"});
-        assert!(token_info_from(&garbled).is_err());
+        for expiry in ["soon", "2026-02-29", "2026-12-31T00:00:00Z"] {
+            let garbled = serde_json::json!({"scopes": [], "expires_at": expiry});
+            assert!(token_info_from(&garbled).is_err(), "{expiry}");
+        }
     }
 
     #[test]
@@ -2371,7 +2362,7 @@ mod tests {
         assert_eq!(rotated.token.expose(), "glpat-new");
         assert_eq!(
             rotated.info.and_then(|i| i.expires_at),
-            chrono::NaiveDate::from_ymd_opt(2026, 12, 31)
+            Some(jiff::civil::date(2026, 12, 31))
         );
 
         // The token survives an unreadable lifetime.
@@ -2390,13 +2381,14 @@ mod tests {
         let issue_node = serde_json::json!({
             "id": "gid://gitlab/Timelog/11",
             "timeSpent": 5400,
-            "spentAt": "2026-07-01T10:00:00Z",
+            "spentAt": "2026-07-01T05:00:00.123-05:00",
             "summary": "s",
             "project": { "id": "gid://gitlab/Project/7" },
             "issue": { "iid": "42", "title": "I", "webUrl": "https://gl/i/42" },
             "mergeRequest": null,
         });
         let t = timelog_from_node(&issue_node).unwrap();
+        assert_eq!(t.spent_at, 1_782_900_000);
         assert_eq!(t.kind, Issuable::Issue);
         assert_eq!(t.project_id, 7);
         assert_eq!(t.iid, 42);

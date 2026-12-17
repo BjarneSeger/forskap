@@ -1954,7 +1954,7 @@ mod tests {
         else {
             panic!("the repeat run must be a delta: {calls:?}");
         };
-        assert!(cursor.timestamp() as u64 <= state(&env, Job::ProjectIssues(7)).last_full);
+        assert!(cursor.as_second() as u64 <= state(&env, Job::ProjectIssues(7)).last_full);
         assert!(env.store.issues.get((7, 1)).unwrap().is_some());
     }
 

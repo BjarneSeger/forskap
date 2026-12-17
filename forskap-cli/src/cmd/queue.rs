@@ -7,8 +7,8 @@
 //! dismiss the latter.
 
 use anyhow::Result;
-use chrono::{DateTime, Utc};
 use forskap_api::{FailedTask, QueuedWrite, VarlinkClientInterface};
+use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::cli::{OutputFormat, QueueCommand, WatchArgs};
@@ -69,7 +69,7 @@ async fn list(format: OutputFormat, watch: WatchArgs) -> Result<()> {
 }
 
 fn now() -> i64 {
-    Utc::now().timestamp()
+    Timestamp::now().as_second()
 }
 
 /// What `forskap queue list` shows, and its `--output json`: the writes
@@ -217,9 +217,7 @@ fn subject(id: i64, op: &str, kind: &forskap_api::IssuableKind, iid: i64, detail
 fn failed(failures: &[FailedTask]) -> String {
     let mut out = String::new();
     for f in failures {
-        let when = DateTime::<Utc>::from_timestamp(f.failed_at, 0)
-            .map(|d| d.to_rfc3339())
-            .unwrap_or_else(|| f.failed_at.to_string());
+        let when = crate::cmd::utc_timestamp(f.failed_at);
         out.push_str(&format!(
             "{}  —  {}  {}\n",
             subject(f.id, &f.op, &f.kind, f.iid, &f.detail),
